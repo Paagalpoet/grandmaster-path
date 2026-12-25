@@ -323,7 +323,14 @@ const els = {
   dictStatsLabel: $('dictStatsLabel'),
   evalGraphBox: $('evalGraphBox'),
   evalGraphSvg: $('evalGraphSvg'),
-  evalGraphLabel: $('evalGraphLabel')
+  evalGraphLabel: $('evalGraphLabel'),
+  visionInlineHud: $('visionInlineHud'),
+  vihKicker: $('vihKicker'),
+  vihTarget: $('vihTarget'),
+  vihScore: $('vihScore'),
+  vihStreak: $('vihStreak'),
+  vihTimer: $('vihTimer'),
+  vihActions: $('vihActions')
 };
 
 function init() {
@@ -1377,6 +1384,7 @@ function startVisionSprint() {
       }
     }
     renderLeftPanel();
+    renderVisionInlineHud();
   }, 1000);
 }
 
@@ -1411,6 +1419,7 @@ function answerVisionSquare(sqName) {
   }
   renderLeftPanel();
   renderBoard();
+  renderVisionInlineHud();
   setTimeout(() => {
     state.visionFlashSq = null;
     if (state.mode === 'vision') renderBoard();
@@ -1438,6 +1447,7 @@ function answerVisionColor(choice) {
     speak: false
   });
   renderLeftPanel();
+  renderVisionInlineHud();
 }
 
 function stepOpening(delta) {
@@ -2343,7 +2353,38 @@ function updateAll() {
   renderEvalAndMeters();
   renderMoveList();
   renderEvalGraph();
+  renderVisionInlineHud();
   updateToolbarState();
+}
+
+function renderVisionInlineHud() {
+  if (!els.visionInlineHud) return;
+  const active = state.mode === 'vision';
+  els.visionInlineHud.classList.toggle('hidden', !active);
+  if (!active) return;
+
+  els.vihKicker.textContent = state.visionSubMode === 'coord' ? 'TAP SQUARE' : 'COLOR OF';
+  els.vihTarget.textContent = (state.visionTargetSq || 'E4').toUpperCase();
+  els.vihScore.textContent = state.visionScore;
+  els.vihStreak.textContent = state.visionStreak;
+  els.vihTimer.textContent = state.visionTimeLeft > 0 ? `${state.visionTimeLeft}s` : '∞';
+
+  els.vihActions.innerHTML = '';
+  if (state.visionSubMode === 'color') {
+    [['light', '□ Light'], ['dark', '■ Dark']].forEach(([val, label]) => {
+      const b = document.createElement('button');
+      b.className = 'action-btn primary';
+      b.textContent = label;
+      b.addEventListener('click', () => answerVisionColor(val));
+      els.vihActions.appendChild(b);
+    });
+  } else {
+    const sp = document.createElement('button');
+    sp.className = 'action-btn primary';
+    sp.textContent = state.visionTimeLeft > 0 ? `${state.visionTimeLeft}s…` : '⏱ 30s';
+    sp.addEventListener('click', startVisionSprint);
+    els.vihActions.appendChild(sp);
+  }
 }
 
 function renderEvalGraph() {

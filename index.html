@@ -81,6 +81,20 @@
 
       <!-- Center: Eval Bar + Interactive Chessboard + Controls -->
       <section class="board-stage">
+        <!-- Compact Inline Vision HUD (always right above board — zero scrolling!) -->
+        <div class="vision-inline-hud hidden" id="visionInlineHud">
+          <div class="vih-left">
+            <span class="vih-kicker" id="vihKicker">TAP SQUARE</span>
+            <strong class="vih-target" id="vihTarget">E4</strong>
+          </div>
+          <div class="vih-stats">
+            <span><strong id="vihScore">0</strong> pts</span>
+            <span><strong id="vihStreak">0</strong> 🔥</span>
+            <span id="vihTimer">∞</span>
+          </div>
+          <div class="vih-actions" id="vihActions"></div>
+        </div>
+
         <div class="player-bar" id="topPlayerBar">
           <div class="player-identity">
             <span class="color-dot black"></span>

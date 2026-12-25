@@ -1070,6 +1070,60 @@ html, body {
   background-color: rgba(239, 99, 99, 0.55) !important;
 }
 
+/* Inline Vision Trainer HUD pinned directly above the board (zero scrolling on phone!) */
+.vision-inline-hud {
+  width: 100%;
+  max-width: min(668px, calc(100vh - 178px));
+  background: linear-gradient(135deg, rgba(217, 167, 82, 0.22), rgba(24, 30, 42, 0.96));
+  border: 1px solid var(--accent);
+  border-radius: 12px;
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.vih-left {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.vih-kicker {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.7px;
+  color: var(--muted);
+}
+
+.vih-target {
+  font-size: 26px;
+  font-weight: 900;
+  color: #f7d78f;
+  line-height: 1;
+}
+
+.vih-stats {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.vih-stats strong {
+  color: var(--text);
+  font-size: 13.5px;
+}
+
+.vih-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .quiz-banner {
   background: rgba(94, 160, 247, 0.16);
   border: 1px solid rgba(94, 160, 247, 0.5);
