@@ -1,5 +1,5 @@
 // Offline-first Service Worker for Grandmaster Path PWA
-const CACHE_NAME = 'gm-path-v9';
+const CACHE_NAME = 'gm-path-v10';
 
 const CORE_ASSETS = [
   './',
@@ -17,6 +17,8 @@ const CORE_ASSETS = [
   './src/voice.js',
   './src/voice_parser.js',
   './src/coach_brain.js',
+  './stockfish/stockfish-19-lite-single.js',
+  './stockfish/stockfish-19-lite-single.wasm',
   './icons/icon.svg',
   './icons/icon-192.png',
   './icons/icon-512.png'
