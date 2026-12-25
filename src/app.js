@@ -7,6 +7,7 @@ import { sound } from './audio.js';
 import { voiceCoach } from './voice.js';
 import { answerCoachQuestion, getDictionaryStats } from './coach_brain.js';
 import { parseVoiceMove } from './voice_parser.js';
+import { stockfish } from './stockfish_bridge.js';
 import {
   MASTERY_PRINCIPLES, CAMPAIGN_LESSONS, DOJO_PUZZLES, OPENING_LAB
 } from './curriculum.js';
@@ -198,6 +199,9 @@ const state = {
   replayGame: null,
   replayStep: 0,
 
+  // Engine mode: 'local' (instant 2050) | 'stockfish' (3600+ WASM if present)
+  engineMode: 'local',
+
   // Last coach message (for repeat-last button)
   lastCoachPayload: null,
 
@@ -243,6 +247,7 @@ const els = {
   installBtn: $('installBtn'),
   toast: $('toast'),
   undoBtn: $('undoBtn'),
+  analyzeBtn: $('analyzeBtn'),
   hintBtn: $('hintBtn'),
   flipBtn: $('flipBtn'),
   resetBtn: $('resetBtn'),
@@ -580,6 +585,7 @@ function bindEvents() {
   });
 
   els.hintBtn.addEventListener('click', handleHint);
+  if (els.analyzeBtn) els.analyzeBtn.addEventListener('click', handleTop3Analyze);
   els.undoBtn.addEventListener('click', handleUndo);
   els.flipBtn.addEventListener('click', () => {
     state.orientation = state.orientation === 'w' ? 'b' : 'w';
@@ -653,6 +659,7 @@ function bindEvents() {
     }
     const key = e.key.toLowerCase();
     if (key === 'h') handleHint();
+    else if (key === 'a') handleTop3Analyze();
     else if (key === 'z') handleUndo();
     else if (key === 'v') toggleVoiceCoach();
     else if (key === 'f') {
@@ -1021,10 +1028,26 @@ function triggerAiMove() {
   state.aiThinking = true;
   els.turnIndicator.textContent = `${persona.name} thinking…`;
 
-  setTimeout(() => {
+  setTimeout(async () => {
     if (state.mode !== 'spar') { state.aiThinking = false; return; }
     attachOpeningBook(state.game);
-    const pick = state.game.getBestMove(persona.depth, persona.randomness, persona.timeMs || 850);
+    let pick = null;
+    const bookMove = state.game.lookupBookMove && state.game.lookupBookMove();
+    if (bookMove) {
+      pick = { move: bookMove, score: 0, book: true };
+    } else if (state.engineMode === 'stockfish' && (await stockfish.probe())) {
+      const skill = persona.id === 'novice' ? 4 : persona.id === 'club' ? 9 : persona.id === 'tactician' ? 14 : 20;
+      const sfRes = await stockfish.analyzePosition(state.game, { multiPv: 1, depth: 12, moveTimeMs: persona.timeMs || 850, skillLevel: skill });
+      if (sfRes.engine === 'stockfish' && sfRes.lines[0]) {
+        const l = sfRes.lines[0];
+        const legal = state.game.getLegalMoves(state.game.turn);
+        const mv = legal.find(x => (x.from + x.to + (x.promotion || '')) === l.uci);
+        if (mv) pick = { move: mv, score: l.scoreCp };
+      }
+    }
+    if (!pick) {
+      pick = state.game.getBestMove(persona.depth, persona.randomness, persona.timeMs || 850);
+    }
     if (pick) {
       const m = state.game.makeMove(pick.move.from, pick.move.to, pick.move.promotion || 'q');
       if (m) {
@@ -1142,6 +1165,50 @@ function stepOpening(delta) {
 // ======================================================
 // SHARED ACTIONS
 // ======================================================
+async function handleTop3Analyze() {
+  if (state.game.getGameStatus().over) return;
+  if (els.analyzeBtn) {
+    els.analyzeBtn.disabled = true;
+    els.analyzeBtn.textContent = 'Analyzing…';
+  }
+  const useSF = state.engineMode === 'stockfish' || (await stockfish.probe());
+  const res = await stockfish.analyzePosition(state.game, {
+    multiPv: 3,
+    depth: useSF ? 13 : 3,
+    moveTimeMs: 800,
+    skillLevel: 20
+  });
+  if (els.analyzeBtn) {
+    els.analyzeBtn.disabled = false;
+    els.analyzeBtn.textContent = '📊 Top-3';
+  }
+  if (!res || res.lines.length === 0) return;
+
+  const arrowColors = ['green', 'gold', 'blue'];
+  state.arrows = res.lines.slice(0, 3).map((l, i) => ({
+    from: l.from, to: l.to, color: arrowColors[i] || 'gold'
+  }));
+  renderArrows();
+
+  const fmtScore = l => {
+    if (l.mate !== null && l.mate !== undefined) return `M${Math.abs(l.mate)}`;
+    const p = (l.scoreCp / 100).toFixed(2);
+    return l.scoreCp >= 0 ? `+${p}` : p;
+  };
+  const labels = ['#1 Green', '#2 Gold', '#3 Blue'];
+  const bullets = res.lines.map((l, i) => `${labels[i] || `#${i + 1}`}: ${l.san} (${fmtScore(l)}) — depth ${l.depth}`);
+  const engineTag = res.engine === 'stockfish' ? 'Stockfish WASM (3600+)' : 'Fast Offline Engine (~2050)';
+
+  setCoach({
+    kicker: `Top-3 Analysis · ${engineTag}`,
+    headline: `Best: ${res.lines[0].san} (${fmtScore(res.lines[0])})`,
+    text: res.engine === 'stockfish'
+      ? 'Deep Multi-PV analysis from offline Stockfish WASM!'
+      : 'Top 3 candidate moves from your upgraded offline engine. (Drop stockfish.js + .wasm in stockfish/ anytime for 3600+ depth!)',
+    bullets
+  });
+}
+
 function handleHint() {
   if (state.mode === 'campaign') {
     const lesson = CAMPAIGN_LESSONS[state.lessonIdx];
@@ -1488,11 +1555,40 @@ function renderSavedGamesList() {
         <small>${dateShort} · ${Math.ceil(g.moves / 2)} moves · ${g.reason} · Played ${g.playerColor === 'w' ? 'White' : 'Black'}</small>
       </div>
       <div class="sg-actions">
+        <button class="action-btn" data-act="review">📊 Review</button>
         <button class="action-btn" data-act="replay">Replay</button>
         <button class="action-btn" data-act="pgn">PGN</button>
         <button class="icon-btn sg-del" data-act="del" title="Delete">✕</button>
       </div>
     `;
+    row.querySelector('[data-act="review"]').addEventListener('click', async () => {
+      els.archiveModal.classList.add('hidden');
+      openReplay(g);
+      setCoach({ kicker: 'Game Review Running…', headline: 'Calculating Accuracy %', text: 'Scanning every move of your match offline…', speak: false });
+      const report = await stockfish.reviewGame(g.ucis, g.playerColor, (done, total) => {
+        els.coachText.textContent = `Analyzing move ${done} / ${total}…`;
+      });
+      const engLabel = report.engine === 'stockfish' ? 'Stockfish WASM' : 'Offline Engine';
+      const bullets = [
+        `Best: ${report.counts.best} · Good: ${report.counts.good} · Inaccuracy: ${report.counts.inaccuracy} · Mistake: ${report.counts.mistake} · Blunder: ${report.counts.blunder}`
+      ];
+      if (report.worst && report.worst.cpLoss >= 55) {
+        bullets.push(`Biggest turning point: move ${Math.ceil(report.worst.ply / 2)} (${report.worst.san}) — ${report.worst.bestSan} was better!`);
+      }
+      setCoach({
+        kicker: `Game Review · ${engLabel}`,
+        headline: `Your Accuracy: ${report.accuracy}%`,
+        text: report.accuracy >= 85 ? 'Strong grandmaster-level accuracy! Keep sharpening tactics.' : report.accuracy >= 70 ? 'Solid game! Replay the turning point below to spot the missed motif.' : 'Great practice — focus on Checks, Captures, and Threats before each move!',
+        bullets,
+        button: report.worst ? {
+          label: `Jump to Turning Point (Ply ${report.worst.ply})`,
+          onClick: () => {
+            state.replayStep = Math.max(0, report.worst.ply - 1);
+            stepReplay(0);
+          }
+        } : null
+      });
+    });
     row.querySelector('[data-act="replay"]').addEventListener('click', () => {
       els.archiveModal.classList.add('hidden');
       openReplay(g);
@@ -1693,6 +1789,29 @@ function renderLeftPanel() {
     });
     sGroup.appendChild(sRow);
     els.leftBody.appendChild(sGroup);
+
+    const eGroup = document.createElement('div');
+    eGroup.className = 'config-group';
+    eGroup.innerHTML = `<div class="config-label">Analysis &amp; AI Engine</div>`;
+    const eRow = document.createElement('div');
+    eRow.className = 'seg-row';
+    eRow.style.gridTemplateColumns = '1fr 1fr';
+    [['local', '⚡ Fast (2050)'], ['stockfish', '🐟 Stockfish']].forEach(([val, label]) => {
+      const b = document.createElement('button');
+      b.className = `seg-btn ${state.engineMode === val ? 'active' : ''}`;
+      b.textContent = label;
+      b.addEventListener('click', async () => {
+        state.engineMode = val;
+        if (val === 'stockfish') {
+          const ok = await stockfish.probe();
+          showToast(ok ? 'Stockfish WASM activated!' : 'Stockfish files not added yet — using Fast Offline Engine (2050).');
+        }
+        renderLeftPanel();
+      });
+      eRow.appendChild(b);
+    });
+    eGroup.appendChild(eRow);
+    els.leftBody.appendChild(eGroup);
 
   } else if (state.mode === 'openings') {
     els.leftTitle.textContent = 'Opening Lab';
@@ -1903,6 +2022,7 @@ function renderArrows() {
   const colorMap = {
     green: '#2fd696',
     gold: '#f1be54',
+    blue: '#5ea0f7',
     red: '#f06262'
   };
   let defs = '<defs>';

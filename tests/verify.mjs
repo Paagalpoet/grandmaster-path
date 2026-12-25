@@ -7,6 +7,7 @@ import { CAMPAIGN_LESSONS, DOJO_PUZZLES, OPENING_LAB } from '../src/curriculum.j
 import { chessToSpeech } from '../src/voice.js';
 import { answerCoachQuestion, getDictionaryStats } from '../src/coach_brain.js';
 import { parseVoiceMove } from '../src/voice_parser.js';
+import { parseUciInfoLine, cpLossToAccuracy, stockfish } from '../src/stockfish_bridge.js';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -120,6 +121,7 @@ assert.ok(swSource.includes('./src/coach_brain.js'), 'sw.js must cache ./src/coa
 assert.ok(swSource.includes('./src/voice_parser.js'), 'sw.js must cache ./src/voice_parser.js');
 assert.ok(swSource.includes('./src/puzzles_db.js'), 'sw.js must cache ./src/puzzles_db.js');
 assert.ok(swSource.includes('./src/openings_db.js'), 'sw.js must cache ./src/openings_db.js');
+assert.ok(swSource.includes('./src/stockfish_bridge.js'), 'sw.js must cache ./src/stockfish_bridge.js');
 console.log('   OK: PGN export, manifest.json, PNG/SVG icons, and sw.js verified');
 
 console.log('7) Checking Voice Coach chess notation-to-speech...');
@@ -187,5 +189,20 @@ assert.equal(mCmdNext.command, 'step_next');
 const mAmb = parseVoiceMove('knight d2', new ChessGame('4k3/8/8/8/8/8/8/1N3NK1 w - - 0 1'));
 assert.equal(mAmb?.status, 'ambiguous', 'Two knights reaching d2 must trigger ambiguity clarification!');
 console.log('   OK: "night f free"->Nf3, "pawn before"->b4, "short cassel"->O-O, ambiguity check, & fuzzy typos all pass!');
+
+console.log('10) Checking Stockfish UCI parser, Accuracy % formula & fallback Multi-PV...');
+const parsedInfo = parseUciInfoLine('info depth 14 multipv 2 score cp 42 pv e2e4 e7e5 g1f3');
+assert.equal(parsedInfo.depth, 14);
+assert.equal(parsedInfo.multipv, 2);
+assert.equal(parsedInfo.scoreCp, 42);
+assert.equal(parsedInfo.uci, 'e2e4');
+const parsedMate = parseUciInfoLine('info depth 10 multipv 1 score mate 3 pv h5f7');
+assert.equal(parsedMate.mate, 3);
+assert.ok(parsedMate.scoreCp > 28000);
+assert.ok(cpLossToAccuracy(0) >= 99.5, '0 cpLoss must give ~100% accuracy');
+assert.ok(cpLossToAccuracy(300) < 40, '300 cpLoss must give low accuracy');
+const mpv = await stockfish.analyzePosition(new ChessGame(START_FEN), { multiPv: 3, moveTimeMs: 400 });
+assert.equal(mpv.lines.length, 3, 'Fallback Multi-PV must return 3 candidate moves');
+console.log(`   OK: UCI parser, Accuracy %, and Multi-PV fallback (${mpv.lines.map(l => l.san).join(', ')}) pass!`);
 
 console.log('\nALL CHECKS PASSED!');
