@@ -1496,4 +1496,8 @@ html, body {
     padding: 15px;
     max-height: 92vh;
   }
+  .toast {
+    top: auto;
+    bottom: max(18px, env(safe-area-inset-bottom));
+  }
 }
