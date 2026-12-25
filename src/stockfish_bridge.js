@@ -42,6 +42,7 @@ export function cpLossToAccuracy(cpLoss) {
 class StockfishBridge {
   constructor() {
     this.worker = null;
+    this.workerPath = null;
     this.ready = false;
     this.available = null; // null = unchecked, true = found, false = missing
     this.busy = false;
@@ -56,16 +57,25 @@ class StockfishBridge {
       this.available = false;
       return false;
     }
+    const candidates = [
+      './stockfish/stockfish-19-lite-single.js',
+      './stockfish/stockfish.js'
+    ];
     this._probePromise = (async () => {
-      try {
-        const res = await fetch('./stockfish/stockfish.js', { method: 'HEAD', cache: 'no-store' });
-        this.available = !!(res && res.ok);
-        this.statusText = this.available ? 'Stockfish WASM detected' : 'Local Engine active (drop stockfish.js + .wasm into stockfish/ to unlock 3600+ Elo)';
-      } catch {
-        this.available = false;
-        this.statusText = 'Local Engine active';
+      for (const path of candidates) {
+        try {
+          const res = await fetch(path, { method: 'HEAD', cache: 'no-store' });
+          if (res && res.ok) {
+            this.available = true;
+            this.workerPath = path;
+            this.statusText = `Stockfish WASM detected (${path.split('/').pop()})`;
+            return true;
+          }
+        } catch {}
       }
-      return this.available;
+      this.available = false;
+      this.statusText = 'Local Engine active (drop Stockfish lite-single .js + .wasm into stockfish/ to unlock 3600+ Elo)';
+      return false;
     })();
     return this._probePromise;
   }
@@ -73,11 +83,11 @@ class StockfishBridge {
   async ensureReady() {
     if (this.ready && this.worker) return true;
     const ok = await this.probe();
-    if (!ok) return false;
+    if (!ok || !this.workerPath) return false;
 
     return new Promise(resolve => {
       try {
-        this.worker = new Worker('./stockfish/stockfish.js');
+        this.worker = new Worker(this.workerPath);
         const timeout = setTimeout(() => resolve(false), 6000);
         const onMsg = e => {
           const line = String(e.data || '');

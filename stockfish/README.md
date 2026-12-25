@@ -1,28 +1,27 @@
-# Optional: Enable Real Stockfish 3600+ Elo (Offline WASM)
+# Optional: Enable Real Stockfish 19 Lite (~1.7 MB, Offline WASM!)
 
-Your app already works **100% offline** with its upgraded ~2050 Elo PVS + Transposition Table + Opening Book engine.
+Your app works **100% offline** already. Adding **Stockfish 19 Lite Single-Threaded** adds only **~1.7 MB**, needs **zero Netlify header changes**, and upgrades **`📊 Top-3`**, **`📊 Review`**, and **`🐟 Stockfish`** to **Stockfish 19**!
 
-If you want **real Stockfish (3600+ Elo)** running completely offline inside your Android PWA — **with zero Netlify header changes** — just drop the **single-threaded Stockfish Lite** files right into this `stockfish/` folder:
-
-1. `stockfish.js`
-2. `stockfish.wasm`
-
-### Fastest way (one Terminal command on your Mac):
+### One Copy-Paste Command (Mac Terminal)
 ```bash
 cd /Users/puneetsharma/.gemini/antigravity/scratch/chess-mastery-academy/stockfish
-npm pack stockfish@16.1.0 && tar -xzf stockfish-16.1.0.tgz
-cp package/src/stockfish-nnue-16-single.js stockfish.js
-cp package/src/stockfish-nnue-16-single.wasm stockfish.wasm
-rm -rf package stockfish-16.1.0.tgz
+npm pack stockfish@latest
+tar -xzf stockfish-*.tgz
+find package -name "*lite-single*" -exec cp {} . \;
+rm -rf package stockfish-*.tgz
+ls -lh
 ```
-*(Or use the smaller ~7 MB `stockfish-16.1-lite-single.js` + `.wasm` from the same `package/src/` folder for a super fast mobile offline cache!)*
+
+You should see two files right inside `stockfish/`:
+- `stockfish-19-lite-single.js`
+- `stockfish-19-lite-single.wasm`
 
 ### Then push once to GitHub:
 ```bash
 cd /Users/puneetsharma/.gemini/antigravity/scratch/chess-mastery-academy
-git add stockfish/
-git commit -m "Add offline Stockfish WASM engine"
+git add -A
+git commit -m "Enable Stockfish 19 Lite offline WASM"
 git push
 ```
 
-Netlify auto-deploys it in ~10 seconds, and **Grandmaster Path** automatically detects `stockfish/stockfish.js`, caches it offline for Airplane Mode, and switches **🐟 Stockfish** mode, **Top-3 Analysis**, and **Post-Game Accuracy % Review** to real **Stockfish 3600+ Elo**!
+Netlify auto-deploys in ~10 seconds — reopen **GM Path** on your Android phone once online, tap **`🐟 Stockfish`**, and enjoy real Stockfish 19 offline!
