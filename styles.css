@@ -167,8 +167,10 @@ html, body {
 }
 
 .icon-btn {
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  flex-shrink: 0;
   border-radius: 10px;
   border: 1px solid var(--border);
   background: var(--bg-card);
@@ -911,12 +913,13 @@ html, body {
 .ask-form input {
   width: 100%;
   min-width: 0;
+  min-height: 38px;
   background: rgba(12, 16, 23, 0.78);
   color: var(--text);
   border: 1px solid var(--border-strong);
   border-radius: 9px;
-  padding: 7px 9px;
-  font-size: 12px;
+  padding: 7px 10px;
+  font-size: 13px;
   outline: none;
 }
 
@@ -1121,8 +1124,65 @@ html, body {
 .vih-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  flex-wrap: wrap;
 }
+
+.mode-inline-hud {
+  width: 100%;
+  max-width: min(668px, calc(100vh - 178px));
+  background: var(--bg-elev);
+  border: 1px solid var(--border-strong);
+  border-radius: 11px;
+  padding: 7px 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mih-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.mih-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #f4d38c;
+  padding: 0 4px;
+}
+
+.mih-btn {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-card);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 700;
+  min-height: 34px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  touch-action: manipulation;
+  white-space: nowrap;
+}
+
+.mih-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: #f6d58e;
+}
+
+.mih-btn.primary {
+  background: linear-gradient(135deg, #edc775, #d4a147);
+  color: #11141c;
+  border-color: transparent;
+}
+
+.mih-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 
 .quiz-banner {
   background: rgba(94, 160, 247, 0.16);
@@ -1459,6 +1519,10 @@ html, body {
   .board-stage { order: 1; }
   .right-panel { order: 2; }
   .left-panel { order: 3; }
+  /* In Daily Workout mode, bring the 4 workout cards right to the top on phones! */
+  .workspace[data-mode="daily"] .left-panel { order: 0; }
+  .workspace[data-mode="daily"] .board-toolbar { display: none; }
+  .workspace[data-mode="vision"] .board-toolbar { display: none; }
   .panel {
     max-height: none;
   }

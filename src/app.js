@@ -330,7 +330,8 @@ const els = {
   vihScore: $('vihScore'),
   vihStreak: $('vihStreak'),
   vihTimer: $('vihTimer'),
-  vihActions: $('vihActions')
+  vihActions: $('vihActions'),
+  modeInlineHud: $('modeInlineHud')
 };
 
 function init() {
@@ -747,6 +748,9 @@ function switchMode(mode) {
   state.arrows = [];
   state.lastMove = null;
   resetCCTChecks();
+
+  const ws = document.querySelector('.workspace');
+  if (ws) ws.dataset.mode = mode;
 
   document.querySelectorAll('.mode-tab').forEach(btn => {
     const isActive = btn.dataset.mode === mode;
@@ -1326,7 +1330,7 @@ function renderDailyMode() {
   setCoach({
     kicker: `Daily Workout · Streak ${state.profile.dailyStreak || 0} 🔥`,
     headline: doneCount === 4 ? 'Today\'s Workout Complete!' : `${doneCount} / 4 daily goals complete`,
-    text: 'Consistent 15-minute daily practice beats marathon cramming. Complete all 4 steps on the left to claim +100 bonus XP!',
+    text: 'Consistent 15-minute daily practice beats marathon cramming. Complete all 4 steps to claim +100 bonus XP!',
     bullets: ['Steps: 1 Campaign Lesson → 5 Dojo Puzzles → 1 Opening Quiz → 1 Coached Match.']
   });
 }
@@ -2354,7 +2358,95 @@ function updateAll() {
   renderMoveList();
   renderEvalGraph();
   renderVisionInlineHud();
+  renderModeInlineHud();
   updateToolbarState();
+}
+
+function renderModeInlineHud() {
+  if (!els.modeInlineHud) return;
+  const hud = els.modeInlineHud;
+  hud.innerHTML = '';
+
+  if (state.mode === 'openings') {
+    hud.classList.remove('hidden');
+    const op = OPENING_LAB.find(o => o.id === state.openingId) || OPENING_LAB[0];
+    const leftG = document.createElement('div');
+    leftG.className = 'mih-group';
+    [[false, '📖 Learn'], [true, '🎯 Quiz Me']].forEach(([val, label]) => {
+      const b = document.createElement('button');
+      b.className = `mih-btn ${state.openingQuiz === val ? 'active' : ''}`;
+      b.textContent = label;
+      b.addEventListener('click', () => { state.openingQuiz = val; loadOpening(state.openingId); });
+      leftG.appendChild(b);
+    });
+    const rightG = document.createElement('div');
+    rightG.className = 'mih-group';
+    const prev = document.createElement('button');
+    prev.className = 'mih-btn';
+    prev.textContent = '← Prev';
+    prev.disabled = state.openingStep <= 0 || state.openingQuiz;
+    prev.addEventListener('click', () => stepOpening(-1));
+
+    const lbl = document.createElement('span');
+    lbl.className = 'mih-label';
+    lbl.textContent = `${state.openingStep}/${op.moves.length}`;
+
+    const next = document.createElement('button');
+    next.className = 'mih-btn primary';
+    next.textContent = 'Next →';
+    next.disabled = state.openingStep >= op.moves.length || state.openingQuiz;
+    next.addEventListener('click', () => stepOpening(1));
+
+    rightG.append(prev, lbl, next);
+    hud.append(leftG, rightG);
+  } else if (state.mode === 'dojo') {
+    hud.classList.remove('hidden');
+    const leftG = document.createElement('div');
+    leftG.className = 'mih-group';
+    ['All', 'Mate in 1', 'Fork', 'Endgame'].forEach(th => {
+      const b = document.createElement('button');
+      b.className = `mih-btn ${state.dojoThemeFilter === th ? 'active' : ''}`;
+      b.textContent = th === 'Mate in 1' ? 'Mate' : th;
+      b.addEventListener('click', () => {
+        state.dojoThemeFilter = th;
+        renderLeftPanel();
+        renderModeInlineHud();
+      });
+      leftG.appendChild(b);
+    });
+    const shuf = document.createElement('button');
+    shuf.className = 'mih-btn primary';
+    shuf.textContent = '🔀 Random';
+    shuf.addEventListener('click', () => {
+      const pool = DOJO_PUZZLES.map((p, i) => ({ p, i }))
+        .filter(({ p }) => state.dojoThemeFilter === 'All' || p.theme === state.dojoThemeFilter);
+      const unsolved = pool.filter(({ p }) => !state.profile.solvedPuzzles.includes(p.id));
+      const list = unsolved.length > 0 ? unsolved : pool;
+      if (list.length > 0) loadPuzzle(list[Math.floor(Math.random() * list.length)].i);
+    });
+    hud.append(leftG, shuf);
+  } else if (state.mode === 'campaign') {
+    hud.classList.remove('hidden');
+    const prev = document.createElement('button');
+    prev.className = 'mih-btn';
+    prev.textContent = '‹ Prev';
+    prev.disabled = state.lessonIdx <= 0;
+    prev.addEventListener('click', () => loadLesson(state.lessonIdx - 1));
+
+    const lbl = document.createElement('span');
+    lbl.className = 'mih-label';
+    lbl.textContent = `Lesson ${state.lessonIdx + 1} / ${CAMPAIGN_LESSONS.length}`;
+
+    const next = document.createElement('button');
+    next.className = 'mih-btn primary';
+    next.textContent = 'Next ›';
+    next.disabled = state.lessonIdx >= CAMPAIGN_LESSONS.length - 1;
+    next.addEventListener('click', () => loadLesson(state.lessonIdx + 1));
+
+    hud.append(prev, lbl, next);
+  } else {
+    hud.classList.add('hidden');
+  }
 }
 
 function renderVisionInlineHud() {
@@ -2363,25 +2455,35 @@ function renderVisionInlineHud() {
   els.visionInlineHud.classList.toggle('hidden', !active);
   if (!active) return;
 
-  els.vihKicker.textContent = state.visionSubMode === 'coord' ? 'TAP SQUARE' : 'COLOR OF';
+  els.vihKicker.textContent = state.visionSubMode === 'coord' ? 'TAP' : 'COLOR';
   els.vihTarget.textContent = (state.visionTargetSq || 'E4').toUpperCase();
   els.vihScore.textContent = state.visionScore;
   els.vihStreak.textContent = state.visionStreak;
   els.vihTimer.textContent = state.visionTimeLeft > 0 ? `${state.visionTimeLeft}s` : '∞';
 
   els.vihActions.innerHTML = '';
+  const swap = document.createElement('button');
+  swap.className = 'mih-btn';
+  swap.textContent = state.visionSubMode === 'coord' ? 'Color?' : 'Sq?';
+  swap.addEventListener('click', () => {
+    state.visionSubMode = state.visionSubMode === 'coord' ? 'color' : 'coord';
+    pickRandomVisionSquare();
+    startVisionMode();
+  });
+  els.vihActions.appendChild(swap);
+
   if (state.visionSubMode === 'color') {
     [['light', '□ Light'], ['dark', '■ Dark']].forEach(([val, label]) => {
       const b = document.createElement('button');
-      b.className = 'action-btn primary';
+      b.className = 'mih-btn primary';
       b.textContent = label;
       b.addEventListener('click', () => answerVisionColor(val));
       els.vihActions.appendChild(b);
     });
   } else {
     const sp = document.createElement('button');
-    sp.className = 'action-btn primary';
-    sp.textContent = state.visionTimeLeft > 0 ? `${state.visionTimeLeft}s…` : '⏱ 30s';
+    sp.className = 'mih-btn primary';
+    sp.textContent = state.visionTimeLeft > 0 ? `${state.visionTimeLeft}s` : '⏱ 30s';
     sp.addEventListener('click', startVisionSprint);
     els.vihActions.appendChild(sp);
   }
