@@ -1,0 +1,2094 @@
+import {
+  ChessGame, FILES, RANKS, START_FEN,
+  coordToSq, sqToCoord, gradeMove, pieceName
+} from './engine.js';
+import { getPieceSvg, getPieceUnicode } from './pieces.js';
+import { sound } from './audio.js';
+import { voiceCoach } from './voice.js';
+import { answerCoachQuestion, getDictionaryStats } from './coach_brain.js';
+import { parseVoiceMove } from './voice_parser.js';
+import {
+  MASTERY_PRINCIPLES, CAMPAIGN_LESSONS, DOJO_PUZZLES, OPENING_LAB
+} from './curriculum.js';
+
+const STORAGE_KEY = 'gm_path_profile_v1';
+const ACTIVE_GAME_KEY = 'gm_path_active_game_v1';
+const SAVED_GAMES_KEY = 'gm_path_saved_games_v1';
+let deferredInstallPrompt = null;
+
+const AI_PERSONAS = [
+  { id: 'novice', name: 'Apprentice Bot', elo: 850, depth: 2, randomness: 165, timeMs: 250, desc: 'Makes human-like inaccuracies; great for practicing basics.' },
+  { id: 'club', name: 'Club Rookie', elo: 1200, depth: 2, randomness: 75, timeMs: 450, desc: 'Develops well and grabs hanging pieces.' },
+  { id: 'tactician', name: 'Tactician', elo: 1600, depth: 3, randomness: 22, timeMs: 750, desc: 'Uses opening book + iterative deepening + TT.' },
+  { id: 'master', name: 'Master Mentor', elo: 2050, depth: 4, randomness: 0, timeMs: 1150, desc: 'Strongest offline engine: PVS + TT + full book!' }
+];
+
+// Build an instant Grandmaster Opening Book from all 16 Opening Lab repertoires!
+const OPENING_BOOK = new Map();
+(function buildOpeningBook() {
+  for (const op of OPENING_LAB) {
+    const g = new ChessGame(START_FEN);
+    for (const step of op.moves) {
+      const key = g.positionKey();
+      const list = OPENING_BOOK.get(key) || [];
+      if (!list.includes(step.uci)) list.push(step.uci);
+      OPENING_BOOK.set(key, list);
+      if (!g.moveUci(step.uci)) break;
+    }
+  }
+})();
+
+function attachOpeningBook(game) {
+  game.lookupBookMove = () => {
+    const key = game.positionKey();
+    const candidates = OPENING_BOOK.get(key);
+    if (!candidates || candidates.length === 0) return null;
+    const chosen = candidates[Math.floor(Math.random() * candidates.length)];
+    const legal = game.getLegalMoves(game.turn);
+    return legal.find(m => (m.from + m.to + (m.promotion || '')) === chosen) || null;
+  };
+  return game;
+}
+
+const THEMES = ['maple', 'emerald', 'slate'];
+
+const defaultProfile = {
+  elo: 800,
+  xp: 0,
+  completedLessons: [],
+  solvedPuzzles: [],
+  streak: 0,
+  theme: 'maple',
+  muted: false,
+  voiceEnabled: false,
+  voiceRate: 1.0,
+  voiceURI: ''
+};
+
+function loadProfile() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return { ...defaultProfile };
+    return { ...defaultProfile, ...JSON.parse(raw) };
+  } catch {
+    return { ...defaultProfile };
+  }
+}
+
+function saveProfile() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state.profile));
+  } catch {}
+}
+
+function loadActiveGame() {
+  try {
+    const raw = localStorage.getItem(ACTIVE_GAME_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveActiveGame() {
+  try {
+    if (state.mode !== 'spar' || state.replayGame) return;
+    if (state.game.history.length === 0) {
+      localStorage.removeItem(ACTIVE_GAME_KEY);
+      return;
+    }
+    const payload = {
+      ucis: state.game.history.map(h => h.uci),
+      personaId: state.personaId,
+      playerColor: state.playerColor,
+      coachStrictness: state.coachStrictness,
+      updatedAt: new Date().toISOString()
+    };
+    localStorage.setItem(ACTIVE_GAME_KEY, JSON.stringify(payload));
+  } catch {}
+}
+
+function clearActiveGame() {
+  try { localStorage.removeItem(ACTIVE_GAME_KEY); } catch {}
+}
+
+function loadSavedGames() {
+  try {
+    const raw = localStorage.getItem(SAVED_GAMES_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveGameToArchive(status) {
+  try {
+    if (state.game.history.length === 0) return;
+    const persona = AI_PERSONAS.find(p => p.id === state.personaId) || AI_PERSONAS[1];
+    const pgnResult = status.result === 'w' ? '1-0' : status.result === 'b' ? '0-1' : '1/2-1/2';
+    const white = state.playerColor === 'w' ? 'You' : `${persona.name} (${persona.elo})`;
+    const black = state.playerColor === 'b' ? 'You' : `${persona.name} (${persona.elo})`;
+    const entry = {
+      id: `g_${Date.now()}`,
+      date: new Date().toISOString(),
+      personaName: persona.name,
+      personaElo: persona.elo,
+      playerColor: state.playerColor,
+      outcome: status.result === state.playerColor ? 'win' : (status.result === 'draw' ? 'draw' : 'loss'),
+      reason: status.reason,
+      moves: state.game.history.length,
+      ucis: state.game.history.map(h => h.uci),
+      pgn: state.game.exportPGN({ white, black, result: pgnResult })
+    };
+    const list = loadSavedGames();
+    list.unshift(entry);
+    localStorage.setItem(SAVED_GAMES_KEY, JSON.stringify(list.slice(0, 50)));
+  } catch {}
+}
+
+function downloadTextFile(filename, content, mime = 'text/plain') {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const state = {
+  profile: loadProfile(),
+  mode: 'campaign', // campaign | spar | dojo | openings
+  game: new ChessGame(),
+  orientation: 'w',
+  selectedSq: null,
+  legalTargets: [],
+  lastMove: null,
+  arrows: [],
+  pendingPromo: null,
+
+  // Visual X-ray overlays
+  showControl: false,
+  showCenter: false,
+  showHanging: true,
+
+  // Campaign state
+  lessonIdx: 0,
+  lessonStepIdx: 0,
+  lessonComplete: false,
+
+  // Dojo state
+  puzzleIdx: 0,
+  puzzleSolvedCurrent: false,
+  dojoThemeFilter: 'All',
+
+  // Sparring state
+  personaId: 'club',
+  playerColor: 'w',
+  coachStrictness: 'all', // all | mistakes | off
+  aiThinking: false,
+
+  // Opening lab state
+  openingId: OPENING_LAB[0].id,
+  openingStep: 0,
+
+  // Saved game replay state
+  replayGame: null,
+  replayStep: 0,
+
+  // Last coach message (for repeat-last button)
+  lastCoachPayload: null,
+
+  // Hands-free voice-only chess mode
+  handsFree: false
+};
+
+// DOM references
+const $ = id => document.getElementById(id);
+const els = {
+  board: $('chessboard'),
+  arrowOverlay: $('arrowOverlay'),
+  leftTitle: $('leftTitle'),
+  leftBadge: $('leftBadge'),
+  leftBody: $('leftBody'),
+  coachKicker: $('coachKicker'),
+  coachHeadline: $('coachHeadline'),
+  coachText: $('coachText'),
+  coachExtra: $('coachExtra'),
+  gradePill: $('gradePill'),
+  moveList: $('moveList'),
+  turnIndicator: $('turnIndicator'),
+  evalFillWhite: $('evalFillWhite'),
+  evalText: $('evalText'),
+  topPlayerName: $('topPlayerName'),
+  bottomPlayerName: $('bottomPlayerName'),
+  topCaptured: $('topCaptured'),
+  bottomCaptured: $('bottomCaptured'),
+  topMatChip: $('topMatChip'),
+  bottomMatChip: $('bottomMatChip'),
+  eloDisplay: $('eloDisplay'),
+  rankDisplay: $('rankDisplay'),
+  meterSideLabel: $('meterSideLabel'),
+  promoModal: $('promoModal'),
+  promoChoices: $('promoChoices'),
+  principlesModal: $('principlesModal'),
+  principlesGrid: $('principlesGrid'),
+  archiveModal: $('archiveModal'),
+  archiveBtn: $('archiveBtn'),
+  closeArchiveBtn: $('closeArchiveBtn'),
+  savedGamesList: $('savedGamesList'),
+  archiveCount: $('archiveCount'),
+  installBtn: $('installBtn'),
+  toast: $('toast'),
+  undoBtn: $('undoBtn'),
+  hintBtn: $('hintBtn'),
+  flipBtn: $('flipBtn'),
+  resetBtn: $('resetBtn'),
+  toggleControl: $('toggleControl'),
+  toggleCenter: $('toggleCenter'),
+  toggleHanging: $('toggleHanging'),
+  themeBtn: $('themeBtn'),
+  soundBtn: $('soundBtn'),
+  voiceToggleBtn: $('voiceToggleBtn'),
+  voiceSettingsBtn: $('voiceSettingsBtn'),
+  voiceSettingsPanel: $('voiceSettingsPanel'),
+  voiceSelect: $('voiceSelect'),
+  voiceRate: $('voiceRate'),
+  voiceRateVal: $('voiceRateVal'),
+  voiceTestBtn: $('voiceTestBtn'),
+  voiceReplayBtn: $('voiceReplayBtn'),
+  voiceSupportNote: $('voiceSupportNote'),
+  askCoachForm: $('askCoachForm'),
+  askCoachInput: $('askCoachInput'),
+  micBtn: $('micBtn'),
+  handsFreeBtn: $('handsFreeBtn'),
+  dictStatsLabel: $('dictStatsLabel')
+};
+
+function init() {
+  document.body.dataset.theme = state.profile.theme || 'maple';
+  sound.muted = !!state.profile.muted;
+  els.soundBtn.textContent = sound.muted ? '🔇' : '🔊';
+
+  voiceCoach.configure({
+    enabled: !!state.profile.voiceEnabled,
+    rate: state.profile.voiceRate || 1.0,
+    voiceURI: state.profile.voiceURI || ''
+  });
+  voiceCoach.onVoicesChange = () => populateVoiceSelect();
+  populateVoiceSelect();
+  updateVoiceUI();
+
+  if (els.dictStatsLabel) {
+    const stats = getDictionaryStats();
+    els.dictStatsLabel.textContent = `${stats.intents} topics · ${stats.phrases}+ phrases`;
+  }
+
+  renderPrinciplesModalContent();
+  bindEvents();
+  registerServiceWorker();
+  updateProfileUI();
+
+  const activeMatch = loadActiveGame();
+  if (activeMatch && Array.isArray(activeMatch.ucis) && activeMatch.ucis.length > 0) {
+    resumeActiveGame(activeMatch);
+  } else {
+    switchMode('campaign');
+  }
+}
+
+function registerServiceWorker() {
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+  window.addEventListener('beforeinstallprompt', e => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    if (els.installBtn) els.installBtn.classList.remove('hidden');
+  });
+  window.addEventListener('appinstalled', () => {
+    deferredInstallPrompt = null;
+    if (els.installBtn) els.installBtn.classList.add('hidden');
+    showToast('Grandmaster Path installed offline!');
+  });
+}
+
+function resumeActiveGame(saved) {
+  state.mode = 'spar';
+  state.replayGame = null;
+  state.personaId = saved.personaId || 'club';
+  state.playerColor = saved.playerColor || 'w';
+  state.coachStrictness = saved.coachStrictness || 'all';
+  state.game = new ChessGame(START_FEN);
+  state.orientation = state.playerColor;
+  state.lastMove = null;
+  for (const uci of saved.ucis) {
+    const m = state.game.moveUci(uci);
+    if (m) state.lastMove = { from: m.from, to: m.to };
+  }
+  document.querySelectorAll('.mode-tab').forEach(btn => {
+    const isActive = btn.dataset.mode === 'spar';
+    btn.classList.toggle('active', isActive);
+    btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+  });
+  renderLeftPanel();
+  updateAll();
+  setCoach({
+    kicker: 'Match Resumed',
+    headline: 'Picked up where you left off',
+    text: `Move ${Math.ceil(state.game.fullmove)} · Playing as ${state.playerColor === 'w' ? 'White' : 'Black'}. Your match auto-saves after every move!`,
+    bullets: ['Tap 💾 anytime to view Saved Games or export a PGN/JSON backup.']
+  });
+  if (!state.game.getGameStatus().over && state.game.turn !== state.playerColor) {
+    setTimeout(triggerAiMove, 450);
+  }
+}
+
+function showToast(msg, duration = 2300) {
+  els.toast.textContent = msg;
+  els.toast.classList.remove('hidden');
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => els.toast.classList.add('hidden'), duration);
+}
+
+function getLevel(xp) {
+  return Math.max(1, Math.floor(xp / 150) + 1);
+}
+
+function updateProfileUI() {
+  els.eloDisplay.textContent = state.profile.elo;
+  els.rankDisplay.textContent = getLevel(state.profile.xp);
+}
+
+function grantReward(xp, eloDelta = 0) {
+  state.profile.xp += xp;
+  state.profile.elo = Math.max(400, state.profile.elo + eloDelta);
+  saveProfile();
+  updateProfileUI();
+}
+
+function setCoach({ kicker, headline, text, bullets = [], grade = null, button = null, speak = true }) {
+  els.coachKicker.textContent = kicker || '';
+  els.coachHeadline.textContent = headline || '';
+  els.coachText.textContent = text || '';
+  state.lastCoachPayload = { headline, text, bullets };
+
+  if (grade) {
+    els.gradePill.textContent = `${grade.label} ${grade.symbol}`;
+    els.gradePill.className = `grade-pill ${grade.key}`;
+  } else {
+    els.gradePill.className = 'grade-pill hidden';
+  }
+
+  els.coachExtra.innerHTML = '';
+  for (const b of bullets) {
+    const div = document.createElement('div');
+    div.className = 'tip-bullet';
+    div.textContent = b;
+    els.coachExtra.appendChild(div);
+  }
+  if (button) {
+    const btn = document.createElement('button');
+    btn.className = 'next-lesson-btn';
+    btn.textContent = button.label;
+    btn.addEventListener('click', button.onClick);
+    els.coachExtra.appendChild(btn);
+  }
+
+  if (speak && voiceCoach.enabled) {
+    voiceCoach.speakCoach({ headline, text, bullets });
+  }
+}
+
+function populateVoiceSelect() {
+  if (!els.voiceSelect) return;
+  if (!voiceCoach.supported) {
+    els.voiceSelect.innerHTML = '<option value="">Not supported in this browser</option>';
+    els.voiceSelect.disabled = true;
+    els.voiceToggleBtn.disabled = true;
+    els.voiceSupportNote.textContent = 'Text-to-speech is unavailable in this browser. Try Chrome on Android or desktop.';
+    return;
+  }
+  const voices = voiceCoach.getEnglishVoices();
+  els.voiceSelect.innerHTML = '';
+  if (voices.length === 0) {
+    els.voiceSelect.innerHTML = '<option value="">System Default Voice</option>';
+    return;
+  }
+  voices.forEach(v => {
+    const opt = document.createElement('option');
+    opt.value = v.voiceURI;
+    opt.textContent = `${v.name} (${v.lang})`;
+    if (v.voiceURI === state.profile.voiceURI) opt.selected = true;
+    els.voiceSelect.appendChild(opt);
+  });
+}
+
+function updateVoiceUI() {
+  if (!els.voiceToggleBtn) return;
+  const on = !!state.profile.voiceEnabled;
+  els.voiceToggleBtn.classList.toggle('active', on);
+  els.voiceToggleBtn.textContent = on ? '🎙 On' : '🎙 Off';
+  els.voiceRate.value = String(state.profile.voiceRate || 1.0);
+  els.voiceRateVal.textContent = `${(state.profile.voiceRate || 1.0).toFixed(2).replace(/\.00$/, '.0')}×`;
+}
+
+function toggleVoiceCoach() {
+  if (!voiceCoach.supported) {
+    showToast('Voice Coach is not supported on this browser.');
+    return;
+  }
+  state.profile.voiceEnabled = !state.profile.voiceEnabled;
+  voiceCoach.configure({ enabled: state.profile.voiceEnabled });
+  saveProfile();
+  updateVoiceUI();
+  if (state.profile.voiceEnabled) {
+    showToast('Voice Coach enabled');
+    if (state.lastCoachPayload) voiceCoach.speakCoach(state.lastCoachPayload, { force: true });
+    else voiceCoach.speak('Voice coach ready. Control the center and watch for Checks, Captures, and Threats.', { force: true });
+  } else {
+    voiceCoach.stop();
+    showToast('Voice Coach muted');
+  }
+}
+
+function renderPrinciplesModalContent() {
+  els.principlesGrid.innerHTML = '';
+  for (const p of MASTERY_PRINCIPLES) {
+    const card = document.createElement('div');
+    card.className = 'p-card';
+    card.innerHTML = `
+      <div class="p-card-top">
+        <span class="p-icon">${p.icon}</span>
+        <span class="p-tier">${p.tier}</span>
+      </div>
+      <h3>${p.title}</h3>
+      <p>${p.summary}</p>
+      <ul>${p.rules.map(r => `<li>${r}</li>`).join('')}</ul>
+    `;
+    els.principlesGrid.appendChild(card);
+  }
+}
+
+function bindEvents() {
+  document.querySelectorAll('.mode-tab').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const m = btn.dataset.mode;
+      if (m === 'principles') {
+        els.principlesModal.classList.remove('hidden');
+        return;
+      }
+      switchMode(m);
+    });
+  });
+
+  $('closePrinciplesBtn').addEventListener('click', () => els.principlesModal.classList.add('hidden'));
+  els.principlesModal.addEventListener('click', e => {
+    if (e.target === els.principlesModal) els.principlesModal.classList.add('hidden');
+  });
+
+  els.archiveBtn.addEventListener('click', openArchiveModal);
+  els.closeArchiveBtn.addEventListener('click', () => els.archiveModal.classList.add('hidden'));
+  els.archiveModal.addEventListener('click', e => {
+    if (e.target === els.archiveModal) els.archiveModal.classList.add('hidden');
+  });
+
+  if (els.installBtn) {
+    els.installBtn.addEventListener('click', async () => {
+      if (!deferredInstallPrompt) return;
+      deferredInstallPrompt.prompt();
+      await deferredInstallPrompt.userChoice;
+      deferredInstallPrompt = null;
+      els.installBtn.classList.add('hidden');
+    });
+  }
+
+  $('exportBackupBtn').addEventListener('click', () => {
+    const backup = {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      profile: state.profile,
+      activeGame: loadActiveGame(),
+      savedGames: loadSavedGames()
+    };
+    downloadTextFile(`gm-path-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(backup, null, 2), 'application/json');
+    showToast('Backup JSON downloaded!');
+  });
+
+  $('importBackupInput').addEventListener('change', e => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const data = JSON.parse(String(reader.result));
+        if (data.profile) {
+          state.profile = { ...defaultProfile, ...data.profile };
+          saveProfile();
+          updateProfileUI();
+          document.body.dataset.theme = state.profile.theme || 'maple';
+        }
+        if (Array.isArray(data.savedGames)) {
+          localStorage.setItem(SAVED_GAMES_KEY, JSON.stringify(data.savedGames.slice(0, 50)));
+        }
+        if (data.activeGame) {
+          localStorage.setItem(ACTIVE_GAME_KEY, JSON.stringify(data.activeGame));
+        }
+        renderSavedGamesList();
+        renderLeftPanel();
+        showToast('Progress & games restored!');
+      } catch {
+        showToast('Could not read backup file.');
+      }
+      e.target.value = '';
+    };
+    reader.readAsText(file);
+  });
+
+  $('saveCurrentPgnBtn').addEventListener('click', () => {
+    if (state.game.history.length === 0) {
+      showToast('Play some moves first to export PGN.');
+      return;
+    }
+    const persona = AI_PERSONAS.find(p => p.id === state.personaId) || AI_PERSONAS[1];
+    const pgn = state.game.exportPGN({
+      white: state.playerColor === 'w' ? 'You' : `${persona.name}`,
+      black: state.playerColor === 'b' ? 'You' : `${persona.name}`
+    });
+    downloadTextFile(`gm-path-game-${new Date().toISOString().slice(0, 10)}.pgn`, pgn, 'application/x-chess-pgn');
+    showToast('Current game exported as PGN!');
+  });
+
+  els.toggleControl.addEventListener('click', () => {
+    state.showControl = !state.showControl;
+    els.toggleControl.classList.toggle('active', state.showControl);
+    renderBoard();
+  });
+
+  els.toggleCenter.addEventListener('click', () => {
+    state.showCenter = !state.showCenter;
+    els.toggleCenter.classList.toggle('active', state.showCenter);
+    renderBoard();
+  });
+
+  els.toggleHanging.addEventListener('click', () => {
+    state.showHanging = !state.showHanging;
+    els.toggleHanging.classList.toggle('active', state.showHanging);
+    renderBoard();
+  });
+
+  els.hintBtn.addEventListener('click', handleHint);
+  els.undoBtn.addEventListener('click', handleUndo);
+  els.flipBtn.addEventListener('click', () => {
+    state.orientation = state.orientation === 'w' ? 'b' : 'w';
+    renderBoard();
+    renderPlayerBars();
+  });
+  els.resetBtn.addEventListener('click', handleReset);
+
+  els.themeBtn.addEventListener('click', () => {
+    const idx = THEMES.indexOf(state.profile.theme || 'maple');
+    state.profile.theme = THEMES[(idx + 1) % THEMES.length];
+    document.body.dataset.theme = state.profile.theme;
+    saveProfile();
+    showToast(`Board theme: ${state.profile.theme.toUpperCase()}`);
+  });
+
+  els.soundBtn.addEventListener('click', () => {
+    sound.muted = !sound.muted;
+    state.profile.muted = sound.muted;
+    els.soundBtn.textContent = sound.muted ? '🔇' : '🔊';
+    saveProfile();
+  });
+
+  els.voiceToggleBtn.addEventListener('click', toggleVoiceCoach);
+  els.voiceSettingsBtn.addEventListener('click', () => {
+    els.voiceSettingsPanel.classList.toggle('hidden');
+    if (!els.voiceSettingsPanel.classList.contains('hidden')) populateVoiceSelect();
+  });
+  els.voiceSelect.addEventListener('change', () => {
+    state.profile.voiceURI = els.voiceSelect.value;
+    voiceCoach.configure({ voiceURI: state.profile.voiceURI });
+    saveProfile();
+  });
+  els.voiceRate.addEventListener('input', () => {
+    const r = parseFloat(els.voiceRate.value);
+    state.profile.voiceRate = r;
+    voiceCoach.configure({ rate: r });
+    els.voiceRateVal.textContent = `${r.toFixed(2).replace(/\.00$/, '.0')}×`;
+    saveProfile();
+  });
+  els.voiceTestBtn.addEventListener('click', () => {
+    voiceCoach.speak('Welcome to Grandmaster Path! Control the center with e4 or d4, develop your knights, and castle early.', { force: true });
+  });
+  els.voiceReplayBtn.addEventListener('click', () => {
+    if (state.lastCoachPayload) voiceCoach.speakCoach(state.lastCoachPayload, { force: true });
+  });
+
+  // Offline Ask Coach (text / Android Gboard offline mic / Web SpeechRecognition)
+  if (els.askCoachForm) {
+    els.askCoachForm.addEventListener('submit', e => {
+      e.preventDefault();
+      const q = els.askCoachInput.value.trim();
+      if (!q) return;
+      handleCoachQuestion(q);
+      els.askCoachInput.value = '';
+    });
+  }
+  document.querySelectorAll('.q-chip').forEach(chip => {
+    chip.addEventListener('click', () => handleCoachQuestion(chip.dataset.q || ''));
+  });
+  setupMicRecognition();
+
+  document.addEventListener('keydown', e => {
+    if (!els.principlesModal.classList.contains('hidden')) {
+      if (e.key === 'Escape') els.principlesModal.classList.add('hidden');
+      return;
+    }
+    if (!els.archiveModal.classList.contains('hidden')) {
+      if (e.key === 'Escape') els.archiveModal.classList.add('hidden');
+      return;
+    }
+    const key = e.key.toLowerCase();
+    if (key === 'h') handleHint();
+    else if (key === 'z') handleUndo();
+    else if (key === 'v') toggleVoiceCoach();
+    else if (key === 'f') {
+      state.orientation = state.orientation === 'w' ? 'b' : 'w';
+      renderBoard();
+      renderPlayerBars();
+    } else if (state.mode === 'openings' && e.key === 'ArrowRight') stepOpening(1);
+    else if (state.mode === 'openings' && e.key === 'ArrowLeft') stepOpening(-1);
+    else if (state.mode === 'replay' && e.key === 'ArrowRight') stepReplay(1);
+    else if (state.mode === 'replay' && e.key === 'ArrowLeft') stepReplay(-1);
+  });
+}
+
+function clearSelection() {
+  state.selectedSq = null;
+  state.legalTargets = [];
+}
+
+function switchMode(mode) {
+  state.mode = mode;
+  state.replayGame = null;
+  state.aiThinking = false;
+  clearSelection();
+  state.arrows = [];
+  state.lastMove = null;
+  resetCCTChecks();
+
+  document.querySelectorAll('.mode-tab').forEach(btn => {
+    const isActive = btn.dataset.mode === mode;
+    btn.classList.toggle('active', isActive);
+    btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+  });
+
+  if (mode === 'campaign') {
+    loadLesson(state.lessonIdx);
+  } else if (mode === 'spar') {
+    startSparGame();
+  } else if (mode === 'dojo') {
+    loadPuzzle(state.puzzleIdx);
+  } else if (mode === 'openings') {
+    loadOpening(state.openingId);
+  }
+}
+
+function resetCCTChecks() {
+  ['chkChecks', 'chkCaptures', 'chkThreats'].forEach(id => {
+    const el = $(id);
+    if (el) el.checked = false;
+  });
+}
+
+// ======================================================
+// CAMPAIGN MODE
+// ======================================================
+function loadLesson(idx) {
+  state.lessonIdx = Math.max(0, Math.min(CAMPAIGN_LESSONS.length - 1, idx));
+  const lesson = CAMPAIGN_LESSONS[state.lessonIdx];
+  state.lessonStepIdx = 0;
+  state.lessonComplete = false;
+  state.game = new ChessGame(lesson.fen);
+  state.orientation = lesson.playerColor;
+  state.lastMove = null;
+  state.arrows = [];
+  clearSelection();
+  resetCCTChecks();
+
+  renderLeftPanel();
+  updateAll();
+
+  if (lesson.skipFirstReply && lesson.firstReply) {
+    setCoach({
+      kicker: `Tier ${lesson.tier} · ${lesson.principle}`,
+      headline: lesson.title,
+      text: lesson.brief
+    });
+    setTimeout(() => {
+      if (state.mode !== 'campaign' || CAMPAIGN_LESSONS[state.lessonIdx].id !== lesson.id) return;
+      const m = state.game.moveUci(lesson.firstReply.move);
+      if (m) {
+        sound.move();
+        state.lastMove = { from: m.from, to: m.to };
+        state.arrows = (lesson.steps[0].arrows || []).slice(0, 1);
+        updateAll();
+        setCoach({
+          kicker: `Tier ${lesson.tier} · ${lesson.principle}`,
+          headline: lesson.title,
+          text: lesson.brief,
+          bullets: [lesson.firstReply.explain]
+        });
+      }
+    }, 520);
+  } else {
+    setCoach({
+      kicker: `Tier ${lesson.tier} · ${lesson.principle}`,
+      headline: lesson.title,
+      text: lesson.brief,
+      bullets: [`Goal: Play the move that applies "${lesson.principle}". Need a nudge? Press Hint (H).`]
+    });
+  }
+}
+
+function handleCampaignMove(from, to, promo = 'q') {
+  const lesson = CAMPAIGN_LESSONS[state.lessonIdx];
+  const step = lesson.steps[state.lessonStepIdx];
+  if (!step || state.lessonComplete) return;
+
+  const uciFull = from + to + (promo || '');
+  const uciShort = from + to;
+  const accepted = step.accepts.includes(uciFull) || step.accepts.includes(uciShort);
+
+  if (!accepted) {
+    // Check legality first
+    const testGame = state.game.clone();
+    const legalTry = testGame.makeMove(from, to, promo);
+    if (!legalTry) return;
+
+    sound.mistake();
+    state.arrows = step.arrows || [];
+    setCoach({
+      kicker: `Not quite · ${lesson.principle}`,
+      headline: `Try another move instead of ${legalTry.san}`,
+      text: step.hint,
+      bullets: [lesson.takeaway],
+      grade: { label: 'Retry', key: 'mistake', symbol: '↺' }
+    });
+    clearSelection();
+    renderBoard();
+    return;
+  }
+
+  const move = state.game.makeMove(from, to, promo);
+  if (!move) return;
+  playMoveSound(move);
+  state.lastMove = { from: move.from, to: move.to };
+  state.arrows = [];
+  clearSelection();
+  resetCCTChecks();
+  updateAll();
+
+  const isLastStep = state.lessonStepIdx >= lesson.steps.length - 1;
+  if (isLastStep) {
+    state.lessonComplete = true;
+    const firstTime = !state.profile.completedLessons.includes(lesson.id);
+    if (firstTime) {
+      state.profile.completedLessons.push(lesson.id);
+      grantReward(lesson.xp, 22);
+    }
+    sound.success();
+    showToast(firstTime ? `Lesson Mastered! +${lesson.xp} XP, +22 Elo` : 'Lesson Mastered!');
+
+    const hasNext = state.lessonIdx < CAMPAIGN_LESSONS.length - 1;
+    setCoach({
+      kicker: `Lesson Mastered ★`,
+      headline: `${move.san} — Principle Applied!`,
+      text: step.explain,
+      bullets: [`Key Takeaway: ${lesson.takeaway}`],
+      grade: { label: 'Mastered', key: 'best', symbol: '★' },
+      button: hasNext
+        ? { label: 'Next Lesson →', onClick: () => loadLesson(state.lessonIdx + 1) }
+        : { label: 'Enter Tactical Dojo ⚡', onClick: () => switchMode('dojo') }
+    });
+    renderLeftPanel();
+  } else {
+    state.lessonStepIdx++;
+    setCoach({
+      kicker: `Step ${state.lessonStepIdx} Complete`,
+      headline: `${move.san} — Great move!`,
+      text: step.explain,
+      grade: { label: 'Best', key: 'best', symbol: '★' }
+    });
+    if (step.reply) {
+      setTimeout(() => {
+        if (state.mode !== 'campaign' || CAMPAIGN_LESSONS[state.lessonIdx].id !== lesson.id) return;
+        const rm = state.game.moveUci(step.reply);
+        if (rm) {
+          playMoveSound(rm);
+          state.lastMove = { from: rm.from, to: rm.to };
+          updateAll();
+          setCoach({
+            kicker: `Your Turn · Step ${state.lessonStepIdx + 1}/${lesson.steps.length}`,
+            headline: `Opponent replied ${rm.san}`,
+            text: step.replyExplain || 'Now continue the plan!'
+          });
+        }
+      }, 620);
+    }
+  }
+}
+
+// ======================================================
+// DOJO MODE
+// ======================================================
+function loadPuzzle(idx) {
+  state.puzzleIdx = (idx + DOJO_PUZZLES.length) % DOJO_PUZZLES.length;
+  const puz = DOJO_PUZZLES[state.puzzleIdx];
+  state.puzzleSolvedCurrent = false;
+  state.game = new ChessGame(puz.fen);
+  state.orientation = puz.playerColor;
+  state.lastMove = null;
+  state.arrows = [];
+  clearSelection();
+  resetCCTChecks();
+  renderLeftPanel();
+  updateAll();
+
+  setCoach({
+    kicker: `Tactical Dojo · ${puz.theme} (${puz.difficulty} Elo)`,
+    headline: puz.title,
+    text: `Apply CCT (Checks → Captures → Threats). Find the decisive winning move for ${puz.playerColor === 'w' ? 'White' : 'Black'}!`,
+    bullets: [`Current streak: ${state.profile.streak} 🔥`]
+  });
+}
+
+function handleDojoMove(from, to, promo = 'q') {
+  const puz = DOJO_PUZZLES[state.puzzleIdx];
+  if (state.puzzleSolvedCurrent) return;
+  const uciFull = from + to + (promo || '');
+  const uciShort = from + to;
+
+  const test = state.game.clone();
+  const legalTry = test.makeMove(from, to, promo);
+  if (!legalTry) return;
+
+  if (!puz.accepts.includes(uciFull) && !puz.accepts.includes(uciShort)) {
+    sound.mistake();
+    state.profile.streak = 0;
+    saveProfile();
+    setCoach({
+      kicker: `Tactical Dojo · Missed`,
+      headline: `${legalTry.san} isn't the sharpest move`,
+      text: puz.hint,
+      grade: { label: 'Try Again', key: 'mistake', symbol: '?' }
+    });
+    clearSelection();
+    renderBoard();
+    return;
+  }
+
+  const move = state.game.makeMove(from, to, promo);
+  playMoveSound(move);
+  state.lastMove = { from: move.from, to: move.to };
+  state.puzzleSolvedCurrent = true;
+  state.profile.streak++;
+  const firstTime = !state.profile.solvedPuzzles.includes(puz.id);
+  if (firstTime) {
+    state.profile.solvedPuzzles.push(puz.id);
+    grantReward(65, 18);
+  } else {
+    saveProfile();
+  }
+  sound.success();
+  updateAll();
+  renderLeftPanel();
+  setCoach({
+    kicker: `Solved! Streak ${state.profile.streak} 🔥`,
+    headline: `${move.san} — Lethal tactic!`,
+    text: puz.explain,
+    grade: { label: 'Brilliant', key: 'best', symbol: '!' },
+    button: { label: 'Next Puzzle →', onClick: () => loadPuzzle(state.puzzleIdx + 1) }
+  });
+}
+
+// ======================================================
+// COACHED SPARRING MODE
+// ======================================================
+function startSparGame() {
+  state.replayGame = null;
+  state.game = attachOpeningBook(new ChessGame(START_FEN));
+  state.orientation = state.playerColor;
+  state.lastMove = null;
+  state.arrows = [];
+  state.aiThinking = false;
+  clearActiveGame();
+  clearSelection();
+  resetCCTChecks();
+  renderLeftPanel();
+  updateAll();
+
+  const persona = AI_PERSONAS.find(p => p.id === state.personaId) || AI_PERSONAS[1];
+  setCoach({
+    kicker: `Coached Match · vs ${persona.name} (${persona.elo})`,
+    headline: `Playing as ${state.playerColor === 'w' ? 'White' : 'Black'}`,
+    text: 'Every move you play will be graded against our engine and explained through Grandmaster principles. Toggle X-Ray Control or Danger Radar anytime!',
+    bullets: ['Opening checklist: 1. Center pawns → 2. Knights & Bishops → 3. Castle early!']
+  });
+
+  if (state.playerColor === 'b') {
+    setTimeout(triggerAiMove, 500);
+  }
+}
+
+function handleSparMove(from, to, promo = 'q') {
+  if (state.aiThinking || state.game.turn !== state.playerColor) return;
+  const preGame = state.game.clone();
+
+  // Compute engine best move BEFORE player moves for accurate grading
+  const ranked = preGame.searchMoves(2, 3);
+  const bestEntry = ranked[0] || null;
+
+  const move = state.game.makeMove(from, to, promo);
+  if (!move) return;
+
+  playMoveSound(move);
+  state.lastMove = { from: move.from, to: move.to };
+  state.arrows = [];
+  clearSelection();
+  resetCCTChecks();
+
+  // Evaluate played move score from player's perspective
+  let grade = null;
+  let cpLoss = 0;
+  if (bestEntry) {
+    const colorSign = move.color === 'w' ? 1 : -1;
+    const isBest = (bestEntry.move.from === move.from && bestEntry.move.to === move.to &&
+                    (bestEntry.move.promotion || null) === (move.promotion || null));
+    const postBest = state.game.searchMoves(1, 1);
+    const playedScore = postBest.length > 0 ? -postBest[0].score : state.game.evaluate() * colorSign;
+    cpLoss = isBest ? 0 : Math.max(0, bestEntry.score - playedScore);
+    grade = gradeMove(cpLoss, isBest);
+
+    if (!isBest && cpLoss >= 55 && state.coachStrictness !== 'off') {
+      state.arrows = [{ from: bestEntry.move.from, to: bestEntry.move.to, color: 'gold' }];
+    }
+  }
+
+  const tips = state.game.explainMove(preGame, move, { cpLoss });
+  if (grade && cpLoss >= 55 && bestEntry && state.coachStrictness !== 'off') {
+    const preSan = preGame.formatSAN(bestEntry.move);
+    tips.unshift(`Stronger option: ${preSan} (gold arrow) saved ~${(cpLoss / 100).toFixed(1)} pawns of advantage.`);
+  }
+
+  updateAll();
+  saveActiveGame();
+
+  const status = state.game.getGameStatus();
+  if (status.over) {
+    handleSparGameOver(status);
+    return;
+  }
+
+  const shouldShowCoach =
+    state.coachStrictness === 'all' ||
+    (state.coachStrictness === 'mistakes' && cpLoss >= 80);
+
+  if (shouldShowCoach) {
+    setCoach({
+      kicker: `Move ${Math.ceil(preGame.fullmove)} · ${grade ? grade.label : 'Analysis'}`,
+      headline: `You played ${move.san}`,
+      text: tips[0] || '',
+      bullets: tips.slice(1),
+      grade: grade || null
+    });
+  }
+
+  setTimeout(triggerAiMove, 440);
+}
+
+function triggerAiMove() {
+  if (state.mode !== 'spar') return;
+  const status = state.game.getGameStatus();
+  if (status.over) {
+    handleSparGameOver(status);
+    return;
+  }
+  const persona = AI_PERSONAS.find(p => p.id === state.personaId) || AI_PERSONAS[1];
+  state.aiThinking = true;
+  els.turnIndicator.textContent = `${persona.name} thinking…`;
+
+  setTimeout(() => {
+    if (state.mode !== 'spar') { state.aiThinking = false; return; }
+    attachOpeningBook(state.game);
+    const pick = state.game.getBestMove(persona.depth, persona.randomness, persona.timeMs || 850);
+    if (pick) {
+      const m = state.game.makeMove(pick.move.from, pick.move.to, pick.move.promotion || 'q');
+      if (m) {
+        playMoveSound(m);
+        state.lastMove = { from: m.from, to: m.to };
+        if (voiceCoach.enabled || state.handsFree) {
+          voiceCoach.speak(`${persona.name} plays ${m.san}`, { force: true });
+        }
+      }
+    }
+    state.aiThinking = false;
+    updateAll();
+    saveActiveGame();
+    const afterStatus = state.game.getGameStatus();
+    if (afterStatus.over) handleSparGameOver(afterStatus);
+  }, 160);
+}
+
+function handleSparGameOver(status) {
+  saveGameToArchive(status);
+  clearActiveGame();
+  let headline = 'Draw!';
+  let text = `Game ended by ${status.reason}. Review your move sheet to spot turning points!`;
+  let grade = { label: 'Draw', key: 'good', symbol: '½' };
+  if (status.result === state.playerColor) {
+    headline = 'Victory! Checkmate!';
+    text = 'You converted your strategy into a decisive win!';
+    grade = { label: 'Victory', key: 'best', symbol: '♛' };
+    grantReward(120, 30);
+    sound.success();
+  } else if (status.result !== 'draw') {
+    headline = 'Checkmate — Good Battle!';
+    text = 'Every loss builds grandmaster pattern recognition. Start a rematch or undo to try a different plan!';
+    grade = { label: 'Defeat', key: 'blunder', symbol: '↺' };
+    grantReward(25, -8);
+  }
+  setCoach({
+    kicker: 'Match Complete',
+    headline,
+    text,
+    grade,
+    button: { label: 'Play Rematch', onClick: () => startSparGame() }
+  });
+}
+
+// ======================================================
+// OPENING LAB
+// ======================================================
+function loadOpening(openingId) {
+  state.openingId = openingId;
+  state.openingStep = 0;
+  const op = OPENING_LAB.find(o => o.id === openingId) || OPENING_LAB[0];
+  state.game = new ChessGame(START_FEN);
+  state.orientation = op.color;
+  state.lastMove = null;
+  state.arrows = [];
+  clearSelection();
+  renderLeftPanel();
+  updateAll();
+
+  const nextUci = op.moves[0]?.uci;
+  if (nextUci) {
+    state.arrows = [{ from: nextUci.slice(0, 2), to: nextUci.slice(2, 4), color: 'gold' }];
+    renderArrows();
+  }
+  setCoach({
+    kicker: `Opening Lab · ECO ${op.eco}`,
+    headline: op.name,
+    text: op.plan,
+    bullets: [`Use ← / → keys or buttons to step through all ${op.moves.length} key moves.`]
+  });
+}
+
+function stepOpening(delta) {
+  const op = OPENING_LAB.find(o => o.id === state.openingId);
+  if (!op) return;
+  const target = Math.max(0, Math.min(op.moves.length, state.openingStep + delta));
+  state.openingStep = target;
+  state.game = new ChessGame(START_FEN);
+  state.lastMove = null;
+  for (let i = 0; i < target; i++) {
+    const m = state.game.moveUci(op.moves[i].uci);
+    if (m && i === target - 1) {
+      state.lastMove = { from: m.from, to: m.to };
+      if (delta > 0) playMoveSound(m);
+    }
+  }
+  state.arrows = [];
+  const next = op.moves[target];
+  if (next) {
+    state.arrows = [{ from: next.uci.slice(0, 2), to: next.uci.slice(2, 4), color: 'gold' }];
+  }
+  updateAll();
+  renderLeftPanel();
+
+  if (target === 0) {
+    setCoach({
+      kicker: `Opening Lab · ECO ${op.eco}`,
+      headline: op.name,
+      text: op.plan,
+      bullets: ['Press "Next Move →" to begin the plan.']
+    });
+  } else {
+    const cur = op.moves[target - 1];
+    const san = state.game.history[target - 1]?.san || cur.uci;
+    setCoach({
+      kicker: `${op.name} · Move ${target} / ${op.moves.length}`,
+      headline: `${san} — Strategic Idea`,
+      text: cur.note,
+      bullets: [target < op.moves.length ? 'Gold arrow previews the next classical reply.' : 'Line complete! Try another opening or practice it in Coached Match.']
+    });
+  }
+}
+
+// ======================================================
+// SHARED ACTIONS
+// ======================================================
+function handleHint() {
+  if (state.mode === 'campaign') {
+    const lesson = CAMPAIGN_LESSONS[state.lessonIdx];
+    const step = lesson.steps[state.lessonStepIdx];
+    if (!step) return;
+    state.arrows = step.arrows || [];
+    renderArrows();
+    setCoach({
+      kicker: `Hint · ${lesson.principle}`,
+      headline: lesson.title,
+      text: step.hint,
+      bullets: [lesson.takeaway]
+    });
+  } else if (state.mode === 'dojo') {
+    const puz = DOJO_PUZZLES[state.puzzleIdx];
+    const move = puz.accepts[0];
+    state.arrows = [{ from: move.slice(0, 2), to: move.slice(2, 4), color: 'green' }];
+    renderArrows();
+    setCoach({
+      kicker: `Dojo Hint · ${puz.theme}`,
+      headline: puz.title,
+      text: puz.hint
+    });
+  } else if (state.mode === 'spar') {
+    if (state.game.getGameStatus().over) return;
+    const ranked = state.game.searchMoves(2, 1);
+    if (ranked.length === 0) return;
+    const best = ranked[0].move;
+    const san = state.game.formatSAN(best);
+    state.arrows = [{ from: best.from, to: best.to, color: 'green' }];
+    renderArrows();
+    const preview = state.game.clone();
+    const m = preview.makeMove(best.from, best.to, best.promotion || 'q');
+    const tips = m ? preview.explainMove(state.game, m) : [];
+    setCoach({
+      kicker: 'Coach Hint',
+      headline: `Consider playing ${san}`,
+      text: tips[0] || 'Look at the green arrow for the strongest continuation.',
+      bullets: tips.slice(1)
+    });
+  } else if (state.mode === 'openings') {
+    stepOpening(1);
+  }
+}
+
+function handleUndo() {
+  if (state.mode === 'spar') {
+    if (state.aiThinking) return;
+    if (state.game.history.length >= 2 && state.game.turn === state.playerColor) {
+      state.game.undo();
+      state.game.undo();
+    } else if (state.game.history.length >= 1) {
+      state.game.undo();
+    }
+    const last = state.game.history[state.game.history.length - 1];
+    state.lastMove = last ? { from: last.move.from, to: last.move.to } : null;
+    state.arrows = [];
+    clearSelection();
+    updateAll();
+    saveActiveGame();
+    showToast('Move undone');
+  } else if (state.mode === 'openings') {
+    stepOpening(-1);
+  } else if (state.mode === 'replay') {
+    stepReplay(-1);
+  } else if (state.mode === 'campaign') {
+    loadLesson(state.lessonIdx);
+  } else if (state.mode === 'dojo') {
+    loadPuzzle(state.puzzleIdx);
+  }
+}
+
+function handleReset() {
+  if (state.mode === 'campaign') loadLesson(state.lessonIdx);
+  else if (state.mode === 'dojo') loadPuzzle(state.puzzleIdx);
+  else if (state.mode === 'spar') startSparGame();
+  else if (state.mode === 'openings') loadOpening(state.openingId);
+  else if (state.mode === 'replay' && state.replayGame) openReplay(state.replayGame);
+}
+
+// ======================================================
+// OFFLINE ASK COACH, VOICE MOVES & HANDS-FREE MODE
+// ======================================================
+let voiceRecCtrl = null;
+
+function handleCoachQuestion(question, { fromVoice = false } = {}) {
+  const cleanQ = String(question || '').trim();
+  if (!cleanQ) return;
+
+  // 1) Try phonetic voice move parser first when in a playable mode & user's turn
+  const playableMode = state.mode === 'campaign' || state.mode === 'dojo' || state.mode === 'spar';
+  const myTurn = state.mode !== 'spar' || (!state.aiThinking && state.game.turn === state.playerColor);
+  if (playableMode && myTurn && !state.game.getGameStatus().over) {
+    const parsed = parseVoiceMove(cleanQ, state.game);
+    if (parsed) {
+      if (parsed.status === 'move') {
+        const m = parsed.move;
+        showToast(`Played ${parsed.normalized}${parsed.assumed ? ' (near match)' : ''}`);
+        if (fromVoice || voiceCoach.enabled) {
+          voiceCoach.speak(`Playing ${parsed.normalized}`, { force: true });
+        }
+        executePlayerMove(m.from, m.to, m.promotion || 'q');
+        return;
+      }
+      if (parsed.status === 'ambiguous') {
+        // Draw gold arrows to every ambiguous candidate so user sees the choices immediately
+        state.arrows = (parsed.candidates || []).slice(0, 4).map(m => ({ from: m.from, to: m.to, color: 'gold' }));
+        renderArrows();
+        const choiceButtons = (parsed.candidates || []).slice(0, 3).map(m => {
+          const san = state.game.formatSAN(m);
+          return `${san} (${m.from} to ${m.to})`;
+        });
+        setCoach({
+          kicker: 'Near Match — Please Clarify',
+          headline: `Which move did you mean?`,
+          text: parsed.prompt,
+          bullets: choiceButtons,
+          speak: fromVoice || voiceCoach.enabled
+        });
+        return;
+      }
+      if (parsed.status === 'illegal') {
+        setCoach({
+          kicker: 'Move Not Legal',
+          headline: `Can't play "${cleanQ}"`,
+          text: parsed.reason,
+          speak: fromVoice || voiceCoach.enabled
+        });
+        return;
+      }
+    }
+  }
+
+  // 2) Otherwise route to Mega Phrase & Problem-Catch Dictionary + App Voice Commands
+  const side = state.mode === 'spar' ? state.playerColor : state.game.turn;
+  const res = answerCoachQuestion(cleanQ, state.game, side);
+  if (!res) return;
+
+  if (res.command) {
+    runVoiceCommand(res.command);
+    return;
+  }
+
+  if (res.arrows && res.arrows.length > 0) {
+    state.arrows = res.arrows;
+    renderArrows();
+  }
+
+  setCoach({
+    kicker: res.kicker || 'Coach Answer',
+    headline: res.headline,
+    text: res.text,
+    bullets: res.bullets || [],
+    speak: fromVoice || voiceCoach.enabled
+  });
+}
+
+function runVoiceCommand(cmd) {
+  switch (cmd) {
+    case 'undo': handleUndo(); break;
+    case 'reset': handleReset(); break;
+    case 'flip':
+      state.orientation = state.orientation === 'w' ? 'b' : 'w';
+      renderBoard();
+      renderPlayerBars();
+      showToast('Board flipped');
+      break;
+    case 'xray': els.toggleControl.click(); break;
+    case 'radar': els.toggleHanging.click(); break;
+    case 'center': els.toggleCenter.click(); break;
+    case 'theme': els.themeBtn.click(); break;
+    case 'repeat':
+      if (state.lastCoachPayload) voiceCoach.speakCoach(state.lastCoachPayload, { force: true });
+      break;
+    case 'mute':
+      if (state.profile.voiceEnabled) toggleVoiceCoach();
+      else voiceCoach.stop();
+      break;
+    case 'voice_on':
+      if (!state.profile.voiceEnabled) toggleVoiceCoach();
+      break;
+    case 'mode_campaign': switchMode('campaign'); break;
+    case 'mode_spar': switchMode('spar'); break;
+    case 'mode_dojo': switchMode('dojo'); break;
+    case 'mode_openings': switchMode('openings'); break;
+    case 'mode_principles': els.principlesModal.classList.remove('hidden'); break;
+    case 'open_archive': openArchiveModal(); break;
+    case 'step_next':
+      if (state.mode === 'campaign') loadLesson(state.lessonIdx + 1);
+      else if (state.mode === 'dojo') loadPuzzle(state.puzzleIdx + 1);
+      else if (state.mode === 'openings') stepOpening(1);
+      else if (state.mode === 'replay') stepReplay(1);
+      break;
+    case 'step_prev':
+      if (state.mode === 'campaign') loadLesson(state.lessonIdx - 1);
+      else if (state.mode === 'dojo') loadPuzzle(state.puzzleIdx - 1);
+      else if (state.mode === 'openings') stepOpening(-1);
+      else if (state.mode === 'replay') stepReplay(-1);
+      break;
+    case 'toggle_handsfree':
+      if (els.handsFreeBtn) els.handsFreeBtn.click();
+      break;
+  }
+}
+
+function setupMicRecognition() {
+  if (!els.micBtn) return;
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+  if (els.handsFreeBtn) {
+    els.handsFreeBtn.addEventListener('click', () => {
+      if (!SpeechRec) {
+        els.askCoachInput.focus();
+        showToast('Use your Android Gboard mic inside the box for offline voice!');
+        return;
+      }
+      state.handsFree = !state.handsFree;
+      els.handsFreeBtn.classList.toggle('active', state.handsFree);
+      if (state.handsFree) {
+        if (!state.profile.voiceEnabled && voiceCoach.supported) {
+          state.profile.voiceEnabled = true;
+          voiceCoach.configure({ enabled: true });
+          saveProfile();
+          updateVoiceUI();
+        }
+        showToast('Hands-Free Voice Mode ON — speak moves anytime!');
+        if (voiceRecCtrl) voiceRecCtrl.start();
+      } else {
+        showToast('Hands-Free Voice Mode OFF');
+        if (voiceRecCtrl) voiceRecCtrl.stop();
+      }
+    });
+  }
+
+  if (!SpeechRec) {
+    els.micBtn.title = 'Use your Android keyboard microphone inside the text box for offline voice!';
+    els.micBtn.addEventListener('click', () => {
+      els.askCoachInput.focus();
+      showToast('Tap the mic on your Android keyboard to speak offline!');
+    });
+    return;
+  }
+
+  let active = false;
+  let rec = null;
+
+  const startListening = () => {
+    if (active) return;
+    try {
+      rec = new SpeechRec();
+      rec.lang = 'en-US';
+      rec.interimResults = false;
+      rec.maxAlternatives = 2;
+      active = true;
+      els.micBtn.classList.add('listening');
+
+      rec.onresult = event => {
+        const res0 = event.results?.[0];
+        const transcript = res0?.[0]?.transcript || '';
+        if (transcript) {
+          els.askCoachInput.value = transcript;
+          if (!state.profile.voiceEnabled && voiceCoach.supported) {
+            state.profile.voiceEnabled = true;
+            voiceCoach.configure({ enabled: true });
+            saveProfile();
+            updateVoiceUI();
+          }
+          handleCoachQuestion(transcript, { fromVoice: true });
+        }
+      };
+      rec.onerror = () => {
+        if (!state.handsFree) {
+          els.askCoachInput.focus();
+          showToast('Offline? Tap the Gboard mic on your keyboard!');
+        }
+      };
+      rec.onend = () => {
+        active = false;
+        els.micBtn.classList.remove('listening');
+        if (state.handsFree) {
+          setTimeout(startListening, 350);
+        }
+      };
+      rec.start();
+    } catch {
+      active = false;
+      els.micBtn.classList.remove('listening');
+      state.handsFree = false;
+      if (els.handsFreeBtn) els.handsFreeBtn.classList.remove('active');
+      showToast('Tap your Android keyboard mic to speak offline!');
+    }
+  };
+
+  voiceRecCtrl = {
+    start: startListening,
+    stop: () => {
+      try { if (rec) rec.stop(); } catch {}
+    }
+  };
+
+  els.micBtn.addEventListener('click', () => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      els.askCoachInput.focus();
+      showToast('Airplane Mode: tap the mic icon on your Gboard keyboard!');
+      return;
+    }
+    if (active && rec) {
+      state.handsFree = false;
+      if (els.handsFreeBtn) els.handsFreeBtn.classList.remove('active');
+      rec.stop();
+    } else {
+      voiceCoach.stop();
+      showToast('Listening… say a move or ask a question!');
+      startListening();
+    }
+  });
+}
+
+// ======================================================
+// SAVED GAMES ARCHIVE & REPLAY
+// ======================================================
+function openArchiveModal() {
+  renderSavedGamesList();
+  els.archiveModal.classList.remove('hidden');
+}
+
+function renderSavedGamesList() {
+  const games = loadSavedGames();
+  els.archiveCount.textContent = `${games.length} saved`;
+  els.savedGamesList.innerHTML = '';
+  if (games.length === 0) {
+    els.savedGamesList.innerHTML = `<div class="empty-archive">No finished games saved yet. Complete a Coached Match and it will appear here automatically!</div>`;
+    return;
+  }
+  games.forEach(g => {
+    const row = document.createElement('div');
+    row.className = 'saved-game-row';
+    const outcomeClass = g.outcome === 'win' ? 'win' : (g.outcome === 'loss' ? 'loss' : 'draw');
+    const outcomeLabel = g.outcome === 'win' ? 'WIN' : (g.outcome === 'loss' ? 'LOSS' : 'DRAW');
+    const dateShort = g.date ? g.date.slice(0, 10) : '';
+    row.innerHTML = `
+      <div class="sg-meta">
+        <strong><span class="sg-badge ${outcomeClass}">${outcomeLabel}</span> vs ${g.personaName} (${g.personaElo})</strong>
+        <small>${dateShort} · ${Math.ceil(g.moves / 2)} moves · ${g.reason} · Played ${g.playerColor === 'w' ? 'White' : 'Black'}</small>
+      </div>
+      <div class="sg-actions">
+        <button class="action-btn" data-act="replay">Replay</button>
+        <button class="action-btn" data-act="pgn">PGN</button>
+        <button class="icon-btn sg-del" data-act="del" title="Delete">✕</button>
+      </div>
+    `;
+    row.querySelector('[data-act="replay"]').addEventListener('click', () => {
+      els.archiveModal.classList.add('hidden');
+      openReplay(g);
+    });
+    row.querySelector('[data-act="pgn"]').addEventListener('click', () => {
+      downloadTextFile(`gm-path-${dateShort}-${g.id}.pgn`, g.pgn || '', 'application/x-chess-pgn');
+      showToast('PGN downloaded!');
+    });
+    row.querySelector('[data-act="del"]').addEventListener('click', () => {
+      const updated = loadSavedGames().filter(x => x.id !== g.id);
+      localStorage.setItem(SAVED_GAMES_KEY, JSON.stringify(updated));
+      renderSavedGamesList();
+    });
+    els.savedGamesList.appendChild(row);
+  });
+}
+
+function openReplay(savedEntry) {
+  state.mode = 'replay';
+  state.replayGame = savedEntry;
+  state.replayStep = 0;
+  state.game = new ChessGame(START_FEN);
+  state.orientation = savedEntry.playerColor || 'w';
+  state.lastMove = null;
+  state.arrows = [];
+  clearSelection();
+  renderLeftPanel();
+  updateAll();
+  setCoach({
+    kicker: `Replay · ${savedEntry.outcome.toUpperCase()} vs ${savedEntry.personaName}`,
+    headline: `Move 0 / ${savedEntry.ucis.length}`,
+    text: 'Step through your match with ← / → keys or the buttons on the left to review key turning points and CCT threats.'
+  });
+}
+
+function stepReplay(delta) {
+  const g = state.replayGame;
+  if (!g) return;
+  const target = Math.max(0, Math.min(g.ucis.length, state.replayStep + delta));
+  state.replayStep = target;
+  state.game = new ChessGame(START_FEN);
+  state.lastMove = null;
+  for (let i = 0; i < target; i++) {
+    const m = state.game.moveUci(g.ucis[i]);
+    if (m && i === target - 1) state.lastMove = { from: m.from, to: m.to };
+  }
+  updateAll();
+  renderLeftPanel();
+  const lastSan = state.game.history[target - 1]?.san || 'Start';
+  setCoach({
+    kicker: `Replay · ${g.personaName} (${g.personaElo})`,
+    headline: target === 0 ? 'Starting Position' : `${lastSan} (Ply ${target}/${g.ucis.length})`,
+    text: target === g.ucis.length ? `Game ended: ${g.outcome.toUpperCase()} by ${g.reason}.` : 'Use the arrows to study candidate moves and Hanging Piece alerts.'
+  });
+}
+
+function playMoveSound(move) {
+  if (state.game.inCheck(state.game.turn)) sound.check();
+  else if (move.castle) sound.castle();
+  else if (move.captured) sound.capture();
+  else sound.move();
+}
+
+// ======================================================
+// LEFT PANEL RENDERING
+// ======================================================
+function renderLeftPanel() {
+  els.leftBody.innerHTML = '';
+
+  if (state.mode === 'campaign') {
+    els.leftTitle.textContent = 'Mastery Campaign';
+    els.leftBadge.textContent = `${state.profile.completedLessons.length} / ${CAMPAIGN_LESSONS.length}`;
+    let lastTier = null;
+    CAMPAIGN_LESSONS.forEach((lesson, idx) => {
+      if (lesson.tier !== lastTier) {
+        lastTier = lesson.tier;
+        const h = document.createElement('div');
+        h.className = 'tier-heading';
+        h.textContent = `Tier ${lesson.tier} · ${lesson.tierName}`;
+        els.leftBody.appendChild(h);
+      }
+      const done = state.profile.completedLessons.includes(lesson.id);
+      const btn = document.createElement('button');
+      btn.className = `lesson-item ${idx === state.lessonIdx ? 'active' : ''} ${done ? 'done' : ''}`;
+      btn.innerHTML = `
+        <div class="lesson-meta">
+          <span class="lesson-name">${lesson.title}</span>
+          <span class="lesson-sub">${lesson.principle} · +${lesson.xp} XP</span>
+        </div>
+        <span class="lesson-status">${done ? '✓' : idx + 1}</span>
+      `;
+      btn.addEventListener('click', () => loadLesson(idx));
+      els.leftBody.appendChild(btn);
+    });
+  } else if (state.mode === 'dojo') {
+    els.leftTitle.textContent = 'Tactical Dojo';
+    els.leftBadge.textContent = `${state.profile.solvedPuzzles.length} / ${DOJO_PUZZLES.length}`;
+
+    // Theme filter chips + Random Shuffle button
+    const themes = ['All', 'Mate in 1', 'Fork', 'Pin/Skewer', 'Tactics', 'Endgame'];
+    const filterBar = document.createElement('div');
+    filterBar.className = 'dojo-filter-bar';
+    themes.forEach(th => {
+      const fb = document.createElement('button');
+      fb.className = `q-chip ${state.dojoThemeFilter === th ? 'active-filter' : ''}`;
+      fb.textContent = th;
+      fb.addEventListener('click', () => {
+        state.dojoThemeFilter = th;
+        renderLeftPanel();
+      });
+      filterBar.appendChild(fb);
+    });
+    const shuf = document.createElement('button');
+    shuf.className = 'action-btn primary';
+    shuf.style.width = '100%';
+    shuf.style.marginTop = '4px';
+    shuf.textContent = '🔀 Random Unsolved Puzzle';
+    shuf.addEventListener('click', () => {
+      const pool = DOJO_PUZZLES.map((p, i) => ({ p, i }))
+        .filter(({ p }) => state.dojoThemeFilter === 'All' || p.theme === state.dojoThemeFilter);
+      const unsolved = pool.filter(({ p }) => !state.profile.solvedPuzzles.includes(p.id));
+      const pickList = unsolved.length > 0 ? unsolved : pool;
+      if (pickList.length > 0) {
+        const pick = pickList[Math.floor(Math.random() * pickList.length)];
+        loadPuzzle(pick.i);
+      }
+    });
+    els.leftBody.appendChild(filterBar);
+    els.leftBody.appendChild(shuf);
+
+    DOJO_PUZZLES.forEach((puz, idx) => {
+      if (state.dojoThemeFilter !== 'All' && puz.theme !== state.dojoThemeFilter) return;
+      const done = state.profile.solvedPuzzles.includes(puz.id);
+      const btn = document.createElement('button');
+      btn.className = `lesson-item ${idx === state.puzzleIdx ? 'active' : ''} ${done ? 'done' : ''}`;
+      btn.innerHTML = `
+        <div class="lesson-meta">
+          <span class="lesson-name">${puz.title}</span>
+          <span class="lesson-sub">${puz.theme} · ${puz.difficulty} Elo</span>
+        </div>
+        <span class="lesson-status">${done ? '✓' : '⚡'}</span>
+      `;
+      btn.addEventListener('click', () => loadPuzzle(idx));
+      els.leftBody.appendChild(btn);
+    });
+  } else if (state.mode === 'spar') {
+    els.leftTitle.textContent = 'Coached Match';
+    els.leftBadge.textContent = 'Live AI';
+
+    const pGroup = document.createElement('div');
+    pGroup.className = 'config-group';
+    pGroup.innerHTML = `<div class="config-label">Opponent Strength</div>`;
+    AI_PERSONAS.forEach(p => {
+      const b = document.createElement('button');
+      b.className = `persona-btn ${state.personaId === p.id ? 'active' : ''}`;
+      b.innerHTML = `<div><strong>${p.name}</strong><small>${p.desc}</small></div><span class="badge">${p.elo}</span>`;
+      b.addEventListener('click', () => {
+        state.personaId = p.id;
+        startSparGame();
+      });
+      pGroup.appendChild(b);
+    });
+    els.leftBody.appendChild(pGroup);
+
+    const cGroup = document.createElement('div');
+    cGroup.className = 'config-group';
+    cGroup.innerHTML = `<div class="config-label">Play As</div>`;
+    const cRow = document.createElement('div');
+    cRow.className = 'seg-row';
+    cRow.style.gridTemplateColumns = '1fr 1fr';
+    [['w', '♔ White'], ['b', '♚ Black']].forEach(([val, label]) => {
+      const b = document.createElement('button');
+      b.className = `seg-btn ${state.playerColor === val ? 'active' : ''}`;
+      b.textContent = label;
+      b.addEventListener('click', () => {
+        state.playerColor = val;
+        startSparGame();
+      });
+      cRow.appendChild(b);
+    });
+    cGroup.appendChild(cRow);
+    els.leftBody.appendChild(cGroup);
+
+    const sGroup = document.createElement('div');
+    sGroup.className = 'config-group';
+    sGroup.innerHTML = `<div class="config-label">Coach Feedback</div>`;
+    const sRow = document.createElement('div');
+    sRow.className = 'seg-row';
+    [['all', 'Every Move'], ['mistakes', 'Blunders'], ['off', 'Quiet']].forEach(([val, label]) => {
+      const b = document.createElement('button');
+      b.className = `seg-btn ${state.coachStrictness === val ? 'active' : ''}`;
+      b.textContent = label;
+      b.addEventListener('click', () => {
+        state.coachStrictness = val;
+        renderLeftPanel();
+      });
+      sRow.appendChild(b);
+    });
+    sGroup.appendChild(sRow);
+    els.leftBody.appendChild(sGroup);
+
+  } else if (state.mode === 'openings') {
+    els.leftTitle.textContent = 'Opening Lab';
+    const curOp = OPENING_LAB.find(o => o.id === state.openingId) || OPENING_LAB[0];
+    els.leftBadge.textContent = `ECO ${curOp.eco}`;
+
+    OPENING_LAB.forEach(op => {
+      const btn = document.createElement('button');
+      btn.className = `lesson-item ${op.id === state.openingId ? 'active' : ''}`;
+      btn.innerHTML = `
+        <div class="lesson-meta">
+          <span class="lesson-name">${op.name}</span>
+          <span class="lesson-sub">ECO ${op.eco} · ${op.color === 'w' ? 'White' : 'Black'} plan</span>
+        </div>
+        <span class="lesson-status">${op.moves.length}</span>
+      `;
+      btn.addEventListener('click', () => loadOpening(op.id));
+      els.leftBody.appendChild(btn);
+    });
+
+    const controls = document.createElement('div');
+    controls.className = 'opening-step-controls';
+    const prev = document.createElement('button');
+    prev.className = 'action-btn';
+    prev.textContent = '← Prev Move';
+    prev.disabled = state.openingStep <= 0;
+    prev.addEventListener('click', () => stepOpening(-1));
+
+    const next = document.createElement('button');
+    next.className = 'action-btn primary';
+    next.textContent = 'Next Move →';
+    next.disabled = state.openingStep >= curOp.moves.length;
+    next.addEventListener('click', () => stepOpening(1));
+
+    controls.appendChild(prev);
+    controls.appendChild(next);
+    els.leftBody.appendChild(controls);
+  } else if (state.mode === 'replay' && state.replayGame) {
+    const g = state.replayGame;
+    els.leftTitle.textContent = 'Game Replay';
+    els.leftBadge.textContent = g.outcome.toUpperCase();
+
+    const info = document.createElement('div');
+    info.className = 'coach-card';
+    info.innerHTML = `<div class="coach-kicker">Saved Match</div><strong>vs ${g.personaName} (${g.personaElo})</strong><p class="coach-text">${g.date.slice(0, 10)} · ${g.reason}</p>`;
+    els.leftBody.appendChild(info);
+
+    const controls = document.createElement('div');
+    controls.className = 'opening-step-controls';
+    const prev = document.createElement('button');
+    prev.className = 'action-btn';
+    prev.textContent = '← Prev';
+    prev.disabled = state.replayStep <= 0;
+    prev.addEventListener('click', () => stepReplay(-1));
+
+    const next = document.createElement('button');
+    next.className = 'action-btn primary';
+    next.textContent = 'Next →';
+    next.disabled = state.replayStep >= g.ucis.length;
+    next.addEventListener('click', () => stepReplay(1));
+
+    controls.appendChild(prev);
+    controls.appendChild(next);
+    els.leftBody.appendChild(controls);
+
+    const backBtn = document.createElement('button');
+    backBtn.className = 'action-btn';
+    backBtn.style.width = '100%';
+    backBtn.textContent = '⚔ Start New Coached Match';
+    backBtn.addEventListener('click', () => switchMode('spar'));
+    els.leftBody.appendChild(backBtn);
+  }
+}
+
+// ======================================================
+// BOARD & OVERLAY RENDERING
+// ======================================================
+function updateAll() {
+  renderBoard();
+  renderPlayerBars();
+  renderEvalAndMeters();
+  renderMoveList();
+  updateToolbarState();
+}
+
+function updateToolbarState() {
+  const canUndo = (state.mode === 'spar' && state.game.history.length > 0) ||
+                  (state.mode === 'openings' && state.openingStep > 0) ||
+                  state.mode === 'campaign' || state.mode === 'dojo';
+  els.undoBtn.disabled = !canUndo;
+  els.turnIndicator.textContent = state.game.turn === 'w' ? 'White to move' : 'Black to move';
+}
+
+function renderBoard() {
+  const g = state.game;
+  const rows = state.orientation === 'w' ? [0,1,2,3,4,5,6,7] : [7,6,5,4,3,2,1,0];
+  const cols = state.orientation === 'w' ? [0,1,2,3,4,5,6,7] : [7,6,5,4,3,2,1,0];
+  const controlMap = state.showControl ? g.getControlMap() : null;
+  const hangingSet = state.showHanging ? new Set(g.getHangingSquares().map(h => h.sq)) : null;
+  const checkKing = g.inCheck(g.turn) ? g.findKing(g.turn) : null;
+  const targetSet = new Set(state.legalTargets.map(m => m.to));
+  const centerSqs = new Set(['d4', 'e4', 'd5', 'e5']);
+  const lessonGoalSqs = state.mode === 'campaign'
+    ? new Set(CAMPAIGN_LESSONS[state.lessonIdx]?.highlightSquares || [])
+    : new Set();
+
+  els.board.innerHTML = '';
+
+  rows.forEach((r, ri) => {
+    cols.forEach((c, ci) => {
+      const sqName = coordToSq(r, c);
+      const isLight = (r + c) % 2 === 0;
+      const cell = document.createElement('div');
+      cell.className = `square ${isLight ? 'light' : 'dark'}`;
+      cell.dataset.sq = sqName;
+
+      if (state.lastMove && (state.lastMove.from === sqName || state.lastMove.to === sqName)) {
+        cell.classList.add('last-move');
+      }
+      if (state.selectedSq === sqName) cell.classList.add('selected');
+      if (checkKing && checkKing.r === r && checkKing.c === c) cell.classList.add('in-check');
+      if (state.showCenter && centerSqs.has(sqName)) cell.classList.add('center-highlight');
+      if (lessonGoalSqs.has(sqName) && !state.lessonComplete) cell.classList.add('lesson-goal');
+
+      const piece = g.board[r][c];
+      if (piece && hangingSet && hangingSet.has(sqName)) {
+        cell.classList.add('hanging-alert');
+      }
+
+      // X-Ray control heatmap
+      if (controlMap) {
+        const w = controlMap[r][c].w;
+        const b = controlMap[r][c].b;
+        if (w > 0 || b > 0) {
+          const layer = document.createElement('div');
+          layer.className = 'xray-layer';
+          if (w > b) layer.style.background = `rgba(56, 152, 255, ${Math.min(0.58, 0.16 + (w - b) * 0.15)})`;
+          else if (b > w) layer.style.background = `rgba(240, 82, 82, ${Math.min(0.58, 0.16 + (b - w) * 0.15)})`;
+          else layer.style.background = `rgba(217, 167, 82, 0.34)`;
+          cell.appendChild(layer);
+        }
+      }
+
+      // Coordinates on edges
+      if (ci === 0) {
+        const rk = document.createElement('span');
+        rk.className = 'coord-rank';
+        rk.textContent = RANKS[r];
+        cell.appendChild(rk);
+      }
+      if (ri === 7) {
+        const fl = document.createElement('span');
+        fl.className = 'coord-file';
+        fl.textContent = FILES[c];
+        cell.appendChild(fl);
+      }
+
+      // Piece SVG
+      if (piece) {
+        const pEl = document.createElement('div');
+        pEl.className = 'piece-el';
+        pEl.innerHTML = getPieceSvg(piece.color, piece.type);
+        cell.appendChild(pEl);
+      }
+
+      // Legal move dot / capture ring
+      if (targetSet.has(sqName)) {
+        const marker = document.createElement('div');
+        marker.className = piece ? 'move-ring' : 'move-dot';
+        cell.appendChild(marker);
+      }
+
+      cell.addEventListener('click', () => onSquareClick(sqName));
+      cell.addEventListener('dragover', e => e.preventDefault());
+      cell.addEventListener('drop', e => {
+        e.preventDefault();
+        const fromSq = e.dataTransfer.getData('text/plain');
+        if (fromSq && fromSq !== sqName) attemptMove(fromSq, sqName);
+      });
+      if (piece) {
+        cell.draggable = true;
+        cell.addEventListener('dragstart', e => {
+          e.dataTransfer.setData('text/plain', sqName);
+          if (state.selectedSq !== sqName) onSquareClick(sqName);
+        });
+      }
+
+      els.board.appendChild(cell);
+    });
+  });
+
+  renderArrows();
+}
+
+function sqToSvgCenter(sq) {
+  const { r, c } = sqToCoord(sq);
+  const vr = state.orientation === 'w' ? r : 7 - r;
+  const vc = state.orientation === 'w' ? c : 7 - c;
+  return { x: vc * 100 + 50, y: vr * 100 + 50 };
+}
+
+function renderArrows() {
+  const svg = els.arrowOverlay;
+  if (!state.arrows || state.arrows.length === 0) {
+    svg.innerHTML = '';
+    return;
+  }
+  const colorMap = {
+    green: '#2fd696',
+    gold: '#f1be54',
+    red: '#f06262'
+  };
+  let defs = '<defs>';
+  Object.entries(colorMap).forEach(([name, hex]) => {
+    defs += `<marker id="arrow-${name}" viewBox="0 0 10 10" refX="6.5" refY="5" markerWidth="4.2" markerHeight="4.2" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="${hex}" />
+    </marker>`;
+  });
+  defs += '</defs>';
+
+  const lines = state.arrows.map(a => {
+    const p1 = sqToSvgCenter(a.from);
+    const p2 = sqToSvgCenter(a.to);
+    const dx = p2.x - p1.x;
+    const dy = p2.y - p1.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const padStart = 18;
+    const padEnd = 24;
+    const x1 = p1.x + (dx / len) * padStart;
+    const y1 = p1.y + (dy / len) * padStart;
+    const x2 = p2.x - (dx / len) * padEnd;
+    const y2 = p2.y - (dy / len) * padEnd;
+    const colKey = colorMap[a.color] ? a.color : 'gold';
+    return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"
+      stroke="${colorMap[colKey]}" stroke-width="13" stroke-linecap="round"
+      opacity="0.82" marker-end="url(#arrow-${colKey})" />`;
+  }).join('');
+
+  svg.innerHTML = defs + lines;
+}
+
+function renderPlayerBars() {
+  const mat = state.game.getCapturedAndMaterial();
+  const bottomColor = state.orientation;
+  const topColor = bottomColor === 'w' ? 'b' : 'w';
+
+  const persona = AI_PERSONAS.find(p => p.id === state.personaId) || AI_PERSONAS[1];
+  const labelFor = c => {
+    if (state.mode === 'spar') {
+      return c === state.playerColor ? `You (${c === 'w' ? 'White' : 'Black'})` : `${persona.name} (${persona.elo})`;
+    }
+    return c === 'w' ? 'White' : 'Black';
+  };
+
+  els.bottomPlayerName.textContent = labelFor(bottomColor);
+  els.topPlayerName.textContent = labelFor(topColor);
+  els.bottomPlayerBarDot = document.querySelector('#bottomPlayerBar .color-dot');
+  els.topPlayerBarDot = document.querySelector('#topPlayerBar .color-dot');
+  els.bottomPlayerBarDot.className = `color-dot ${bottomColor === 'w' ? 'white' : 'black'}`;
+  els.topPlayerBarDot.className = `color-dot ${topColor === 'w' ? 'white' : 'black'}`;
+
+  const renderCap = (arr, capColor) => arr.map(t => getPieceUnicode(capColor, t)).join('');
+  els.bottomCaptured.textContent = bottomColor === 'w'
+    ? renderCap(mat.capturedByWhite, 'b')
+    : renderCap(mat.capturedByBlack, 'w');
+  els.topCaptured.textContent = topColor === 'w'
+    ? renderCap(mat.capturedByWhite, 'b')
+    : renderCap(mat.capturedByBlack, 'w');
+
+  const bDiff = bottomColor === 'w' ? mat.diff : -mat.diff;
+  els.bottomMatChip.textContent = bDiff > 0 ? `+${bDiff}` : '';
+  els.topMatChip.textContent = bDiff < 0 ? `+${-bDiff}` : '';
+}
+
+function renderEvalAndMeters() {
+  const status = state.game.getGameStatus();
+  let evalCp = state.game.evaluate();
+  if (status.over) {
+    if (status.result === 'w') evalCp = 1500;
+    else if (status.result === 'b') evalCp = -1500;
+    else evalCp = 0;
+  }
+  const clamped = Math.max(-900, Math.min(900, evalCp));
+  const pct = 50 + (clamped / 900) * 46;
+  els.evalFillWhite.style.height = `${pct}%`;
+  const pawns = (evalCp / 100).toFixed(1);
+  els.evalText.textContent = status.over && status.reason === 'checkmate'
+    ? '#'
+    : (evalCp >= 0 ? `+${pawns}` : pawns);
+
+  const side = state.mode === 'spar' ? state.playerColor : state.game.turn;
+  els.meterSideLabel.textContent = side === 'w' ? 'White' : 'Black';
+  const scores = state.game.getPrinciplesScore(side);
+  [['Center', scores.center], ['Activity', scores.activity], ['Safety', scores.safety], ['Structure', scores.structure]].forEach(([k, v]) => {
+    $(`m${k}`).style.width = `${v}%`;
+    $(`m${k}Val`).textContent = v;
+  });
+}
+
+function renderMoveList() {
+  els.moveList.innerHTML = '';
+  const hist = state.game.history;
+  for (let i = 0; i < hist.length; i += 2) {
+    const num = document.createElement('div');
+    num.className = 'move-num';
+    num.textContent = `${i / 2 + 1}.`;
+    els.moveList.appendChild(num);
+
+    const w = document.createElement('div');
+    w.className = `move-cell ${i === hist.length - 1 ? 'latest' : ''}`;
+    w.textContent = hist[i].san;
+    els.moveList.appendChild(w);
+
+    const b = document.createElement('div');
+    b.className = `move-cell ${i + 1 === hist.length - 1 ? 'latest' : ''}`;
+    b.textContent = hist[i + 1] ? hist[i + 1].san : '';
+    els.moveList.appendChild(b);
+  }
+  els.moveList.scrollTop = els.moveList.scrollHeight;
+}
+
+// ======================================================
+// INTERACTION: SELECT, MOVE, PROMOTION
+// ======================================================
+function onSquareClick(sqName) {
+  if (state.mode === 'openings') {
+    stepOpening(1);
+    return;
+  }
+  if (state.mode === 'replay') {
+    stepReplay(1);
+    return;
+  }
+  if (state.aiThinking) return;
+  if (state.mode === 'spar' && state.game.turn !== state.playerColor) return;
+
+  const piece = state.game.getPiece(sqName);
+  if (state.selectedSq) {
+    if (sqName === state.selectedSq) {
+      clearSelection();
+      renderBoard();
+      return;
+    }
+    const isTarget = state.legalTargets.some(m => m.to === sqName);
+    if (isTarget) {
+      attemptMove(state.selectedSq, sqName);
+      return;
+    }
+  }
+
+  if (piece && piece.color === state.game.turn) {
+    state.selectedSq = sqName;
+    state.legalTargets = state.game.getLegalMoves(state.game.turn, sqName);
+    sound.select();
+    renderBoard();
+  } else {
+    clearSelection();
+    renderBoard();
+  }
+}
+
+function attemptMove(from, to) {
+  const matching = state.game.getLegalMoves(state.game.turn, from).filter(m => m.to === to);
+  if (matching.length === 0) return;
+
+  const isPromo = matching.some(m => m.promotion);
+  if (isPromo) {
+    openPromoModal(from, to, state.game.turn);
+    return;
+  }
+  executePlayerMove(from, to, null);
+}
+
+function openPromoModal(from, to, color) {
+  state.pendingPromo = { from, to };
+  els.promoChoices.innerHTML = '';
+  ['q', 'r', 'b', 'n'].forEach(type => {
+    const btn = document.createElement('button');
+    btn.className = 'promo-btn';
+    btn.title = pieceName(type);
+    btn.innerHTML = getPieceSvg(color, type);
+    btn.addEventListener('click', () => {
+      els.promoModal.classList.add('hidden');
+      const { from: f, to: t } = state.pendingPromo;
+      state.pendingPromo = null;
+      executePlayerMove(f, t, type);
+    });
+    els.promoChoices.appendChild(btn);
+  });
+  els.promoModal.classList.remove('hidden');
+}
+
+function executePlayerMove(from, to, promo) {
+  if (state.mode === 'campaign') handleCampaignMove(from, to, promo || 'q');
+  else if (state.mode === 'dojo') handleDojoMove(from, to, promo || 'q');
+  else if (state.mode === 'spar') handleSparMove(from, to, promo || 'q');
+}
+
+init();

@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#101319" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="GM Path" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <title>Grandmaster Path — Chess Strategy Mastery Academy</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body data-theme="maple">
+  <div class="app-shell">
+    <!-- Top Header / Navigation -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-crest" aria-hidden="true">♛</div>
+        <div>
+          <h1 class="brand-title">Grandmaster Path</h1>
+          <p class="brand-subtitle">Strategy-First Chess Mastery Academy</p>
+        </div>
+      </div>
+
+      <nav class="mode-tabs" role="tablist" aria-label="Game Modes">
+        <button class="mode-tab active" data-mode="campaign" role="tab" aria-selected="true">
+          <span class="tab-icon">⚑</span> Campaign
+        </button>
+        <button class="mode-tab" data-mode="spar" role="tab" aria-selected="false">
+          <span class="tab-icon">⚔</span> Coached Match
+        </button>
+        <button class="mode-tab" data-mode="dojo" role="tab" aria-selected="false">
+          <span class="tab-icon">⚡</span> Tactical Dojo
+        </button>
+        <button class="mode-tab" data-mode="openings" role="tab" aria-selected="false">
+          <span class="tab-icon">◈</span> Opening Lab
+        </button>
+        <button class="mode-tab" data-mode="principles" role="tab" aria-selected="false">
+          <span class="tab-icon">✦</span> Principles
+        </button>
+      </nav>
+
+      <div class="profile-strip">
+        <button class="action-btn install-btn hidden" id="installBtn" title="Install as Offline App">⬇ Install</button>
+        <div class="stat-pill" title="Estimated Mastery Rating">
+          <span class="stat-label">ELO</span>
+          <strong id="eloDisplay">800</strong>
+        </div>
+        <div class="stat-pill" title="Mastery XP & Rank">
+          <span class="stat-label">LVL</span>
+          <strong id="rankDisplay">1</strong>
+        </div>
+        <button class="icon-btn" id="archiveBtn" title="Saved Games & Backup" aria-label="Saved Games and Backup">💾</button>
+        <button class="icon-btn" id="themeBtn" title="Switch Board Theme" aria-label="Switch Board Theme">◐</button>
+        <button class="icon-btn" id="soundBtn" title="Toggle Sound" aria-label="Toggle Sound">🔊</button>
+      </div>
+    </header>
+
+    <!-- Main 3-Column Study Layout -->
+    <main class="workspace">
+      <!-- Left Rail: Curriculum / Mode Controls / Opening List -->
+      <aside class="panel left-panel" id="leftPanel">
+        <div class="panel-header">
+          <h2 id="leftTitle">Mastery Campaign</h2>
+          <span class="badge" id="leftBadge">0 / 15</span>
+        </div>
+        <div class="panel-body" id="leftBody">
+          <!-- Populated dynamically by app.js -->
+        </div>
+      </aside>
+
+      <!-- Center: Eval Bar + Interactive Chessboard + Controls -->
+      <section class="board-stage">
+        <div class="player-bar" id="topPlayerBar">
+          <div class="player-identity">
+            <span class="color-dot black"></span>
+            <strong id="topPlayerName">Grandmaster AI</strong>
+            <span class="captured-row" id="topCaptured"></span>
+          </div>
+          <span class="material-chip" id="topMatChip"></span>
+        </div>
+
+        <div class="board-frame">
+          <div class="eval-bar" title="Position Evaluation">
+            <div class="eval-fill-white" id="evalFillWhite"></div>
+            <span class="eval-text" id="evalText">0.0</span>
+          </div>
+
+          <div class="board-wrap" id="boardWrap">
+            <div class="chessboard" id="chessboard" role="grid" aria-label="Chessboard"></div>
+            <svg class="board-overlay-svg" id="arrowOverlay" viewBox="0 0 800 800" preserveAspectRatio="none"></svg>
+          </div>
+        </div>
+
+        <div class="player-bar" id="bottomPlayerBar">
+          <div class="player-identity">
+            <span class="color-dot white"></span>
+            <strong id="bottomPlayerName">You (White)</strong>
+            <span class="captured-row" id="bottomCaptured"></span>
+          </div>
+          <span class="material-chip" id="bottomMatChip"></span>
+        </div>
+
+        <!-- X-Ray Vision & Action Toolbar -->
+        <div class="board-toolbar">
+          <div class="toolbar-group">
+            <button class="chip-toggle" id="toggleControl" title="Show who controls each square">X-Ray Control</button>
+            <button class="chip-toggle" id="toggleCenter" title="Highlight golden central squares">Center Focus</button>
+            <button class="chip-toggle active" id="toggleHanging" title="Alert undefended or attacked pieces">Danger Radar</button>
+          </div>
+          <div class="toolbar-group">
+            <button class="action-btn" id="hintBtn" title="Get strategic hint & arrow (H)">💡 Hint</button>
+            <button class="action-btn" id="undoBtn" title="Take back move (Z)">↩ Undo</button>
+            <button class="action-btn" id="flipBtn" title="Flip Board (F)">⇅ Flip</button>
+            <button class="action-btn primary" id="resetBtn" title="Restart Position / New Game">↻ Reset</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Rail: Live Strategic Coach, Principle Meters, CCT Checklist & Move Log -->
+      <aside class="panel right-panel">
+        <div class="panel-header">
+          <h2>Grandmaster Coach</h2>
+          <div class="coach-header-actions">
+            <span class="grade-pill hidden" id="gradePill">Best ★</span>
+            <button class="voice-toggle" id="voiceToggleBtn" title="Toggle Real-Time Voice Coach (V)" aria-label="Toggle Voice Coach">🎙 Off</button>
+            <button class="icon-btn voice-gear-btn" id="voiceSettingsBtn" title="Voice Settings" aria-label="Voice Settings">⚙</button>
+          </div>
+        </div>
+
+        <!-- Compact collapsible Voice Coach Settings -->
+        <div class="voice-settings hidden" id="voiceSettingsPanel">
+          <div class="vs-row">
+            <label for="voiceSelect">Voice</label>
+            <select id="voiceSelect"></select>
+          </div>
+          <div class="vs-row">
+            <label for="voiceRate">Speed <strong id="voiceRateVal">1.0×</strong></label>
+            <input type="range" id="voiceRate" min="0.8" max="1.3" step="0.05" value="1.0" />
+          </div>
+          <div class="vs-actions">
+            <button class="action-btn" id="voiceTestBtn">▶ Test Voice</button>
+            <button class="action-btn" id="voiceReplayBtn">↻ Repeat Last</button>
+          </div>
+          <p class="vs-note" id="voiceSupportNote">Uses your device's built-in offline voices (0 KB extra). On Android, install Google English voices in Settings → Text-to-speech for the warmest tone.</p>
+        </div>
+
+        <div class="panel-body coach-body">
+          <!-- Primary Coach Card -->
+          <div class="coach-card" id="coachCard">
+            <div class="coach-kicker" id="coachKicker">Welcome</div>
+            <h3 class="coach-headline" id="coachHeadline">Ready to become a Chess Master?</h3>
+            <p class="coach-text" id="coachText">
+              Follow the guided Campaign to internalize every core principle, practice sharp tactics in the Dojo, or play a coached match with live move grading.
+            </p>
+            <div class="coach-extra" id="coachExtra"></div>
+          </div>
+
+          <!-- Offline Ask Coach (Voice Mic + Android Gboard Mic + Phrase Dictionary) -->
+          <div class="ask-coach-box">
+            <div class="section-label">
+              <span>Ask Coach (Offline)</span>
+              <span class="tiny-note" id="dictStatsLabel">Live Dictionary</span>
+            </div>
+            <form class="ask-form" id="askCoachForm">
+              <input type="text" id="askCoachInput" placeholder="Say move or ask (e.g. night f free)…" autocomplete="off" />
+              <button type="button" class="icon-btn mic-btn" id="micBtn" title="Speak Move or Question" aria-label="Speak Move or Question">🎤</button>
+              <button type="submit" class="action-btn primary ask-go-btn">Go</button>
+            </form>
+            <div class="quick-ask-chips">
+              <button type="button" class="q-chip" data-q="best move">Best move?</button>
+              <button type="button" class="q-chip" data-q="what is hanging">Any danger?</button>
+              <button type="button" class="q-chip" data-q="cct">Run CCT</button>
+              <button type="button" class="q-chip" data-q="read the board">Read board</button>
+              <button type="button" class="q-chip handsfree-chip" id="handsFreeBtn" title="Continuous listening loop for voice-only chess">∞ Hands-Free</button>
+            </div>
+          </div>
+
+          <!-- Real-time 4-Principle Meters -->
+          <div class="principles-meters">
+            <div class="section-label">
+              <span>Live Principle Balance</span>
+              <span class="tiny-note" id="meterSideLabel">Your side</span>
+            </div>
+            <div class="meter-row">
+              <span>Center</span>
+              <div class="meter-track"><div class="meter-fill c-center" id="mCenter"></div></div>
+              <strong id="mCenterVal">50</strong>
+            </div>
+            <div class="meter-row">
+              <span>Activity</span>
+              <div class="meter-track"><div class="meter-fill c-activity" id="mActivity"></div></div>
+              <strong id="mActivityVal">50</strong>
+            </div>
+            <div class="meter-row">
+              <span>King Safety</span>
+              <div class="meter-track"><div class="meter-fill c-safety" id="mSafety"></div></div>
+              <strong id="mSafetyVal">50</strong>
+            </div>
+            <div class="meter-row">
+              <span>Structure</span>
+              <div class="meter-track"><div class="meter-fill c-structure" id="mStructure"></div></div>
+              <strong id="mStructureVal">50</strong>
+            </div>
+          </div>
+
+          <!-- Grandmaster CCT Pre-Move Checklist -->
+          <div class="cct-box">
+            <div class="section-label">
+              <span>CCT Pre-Move Discipline</span>
+              <span class="tiny-note">Check before moving</span>
+            </div>
+            <div class="cct-pills">
+              <label class="cct-item"><input type="checkbox" id="chkChecks" /> <span>Checks</span></label>
+              <label class="cct-item"><input type="checkbox" id="chkCaptures" /> <span>Captures</span></label>
+              <label class="cct-item"><input type="checkbox" id="chkThreats" /> <span>Threats</span></label>
+            </div>
+          </div>
+
+          <!-- Move History Log -->
+          <div class="history-box">
+            <div class="section-label">
+              <span>Move Sheet</span>
+              <span class="tiny-note" id="turnIndicator">White to move</span>
+            </div>
+            <div class="move-list" id="moveList"></div>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- Promotion Modal -->
+    <div class="modal-backdrop hidden" id="promoModal">
+      <div class="modal-card promo-card" role="dialog" aria-modal="true" aria-label="Pawn Promotion">
+        <h3>Promote Your Pawn</h3>
+        <div class="promo-choices" id="promoChoices"></div>
+      </div>
+    </div>
+
+    <!-- Principles Full-View Modal (when Principles tab is clicked) -->
+    <div class="modal-backdrop hidden" id="principlesModal">
+      <div class="modal-card principles-modal-card" role="dialog" aria-modal="true" aria-label="The 8 Pillars of Chess Mastery">
+        <div class="modal-head">
+          <div>
+            <h2>The 8 Pillars of Chess Mastery</h2>
+            <p>This academy uses cognitive apprenticeship, real-time evaluation, and active recall so you learn <em>why</em> every move works.</p>
+          </div>
+          <button class="icon-btn" id="closePrinciplesBtn" aria-label="Close">✕</button>
+        </div>
+        <div class="principles-grid" id="principlesGrid"></div>
+      </div>
+    </div>
+
+    <!-- Saved Games & Backup Modal -->
+    <div class="modal-backdrop hidden" id="archiveModal">
+      <div class="modal-card archive-modal-card" role="dialog" aria-modal="true" aria-label="Saved Games and Progress Backup">
+        <div class="modal-head">
+          <div>
+            <h2>Saved Games &amp; Offline Backup</h2>
+            <p>All progress and matches stay privately on your device. Export a backup anytime so you never lose your data.</p>
+          </div>
+          <button class="icon-btn" id="closeArchiveBtn" aria-label="Close">✕</button>
+        </div>
+
+        <div class="backup-actions">
+          <button class="action-btn primary" id="exportBackupBtn">⬇ Export Backup (.json)</button>
+          <label class="action-btn file-btn">
+            ⬆ Restore Backup
+            <input type="file" id="importBackupInput" accept="application/json,.json" hidden />
+          </label>
+          <button class="action-btn" id="saveCurrentPgnBtn">♟ Export Current PGN</button>
+        </div>
+
+        <div class="install-hint-box" id="installHintBox">
+          <strong>Install on Android phone:</strong> Open this page in Chrome once, tap <b>⋮ → Install app</b> (or <i>Add to Home screen</i>), and it launches full-screen offline with zero browser bars.
+        </div>
+
+        <div class="section-label" style="margin-top: 14px;">
+          <span>Match Archive</span>
+          <span class="tiny-note" id="archiveCount">0 saved</span>
+        </div>
+        <div class="saved-games-list" id="savedGamesList"></div>
+      </div>
+    </div>
+
+    <!-- Toast notification -->
+    <div class="toast hidden" id="toast"></div>
+  </div>
+
+  <script type="module" src="src/app.js"></script>
+</body>
+</html>
