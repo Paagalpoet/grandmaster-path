@@ -103,6 +103,7 @@ html, body {
 .brand-subtitle {
   font-size: 11px;
   color: var(--muted);
+  white-space: nowrap;
 }
 
 .mode-tabs {
@@ -705,7 +706,8 @@ html, body {
 }
 
 .action-btn:disabled {
-  opacity: 0.45;
+  opacity: 0.6;
+  color: #a9b3c4;
   cursor: not-allowed;
 }
 
@@ -748,8 +750,9 @@ html, body {
 }
 
 .voice-gear-btn {
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
   font-size: 13px;
   border-radius: 8px;
 }
@@ -913,13 +916,13 @@ html, body {
 .ask-form input {
   width: 100%;
   min-width: 0;
-  min-height: 38px;
+  height: 38px;
   background: rgba(12, 16, 23, 0.78);
   color: var(--text);
   border: 1px solid var(--border-strong);
   border-radius: 9px;
-  padding: 7px 10px;
-  font-size: 13px;
+  padding: 0 10px;
+  font-size: 12.5px;
   outline: none;
 }
 
@@ -928,10 +931,11 @@ html, body {
 }
 
 .mic-btn {
-  width: 32px;
-  height: 32px;
+  width: 38px;
+  height: 38px;
+  min-width: 38px;
   border-radius: 9px;
-  font-size: 14px;
+  font-size: 15px;
 }
 
 .mic-btn.listening {
@@ -946,8 +950,11 @@ html, body {
 }
 
 .ask-go-btn {
-  padding: 6px 10px;
-  font-size: 11.5px;
+  height: 38px;
+  padding: 0 12px;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
 }
 
 .quick-ask-chips {
@@ -1182,7 +1189,7 @@ html, body {
   border-color: transparent;
 }
 
-.mih-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.mih-btn:disabled { opacity: 0.6; color: #a9b3c4; cursor: not-allowed; }
 
 .quiz-banner {
   background: rgba(94, 160, 247, 0.16);
@@ -1565,11 +1572,12 @@ html, body {
     width: 100%;
     order: 3;
     overflow-x: auto;
+    scroll-snap-type: x proximity;
     -webkit-overflow-scrolling: touch;
     scrollbar-width: none;
-    padding-right: 20px;
-    mask-image: linear-gradient(to right, black 88%, transparent 100%);
-    -webkit-mask-image: linear-gradient(to right, black 88%, transparent 100%);
+    padding-right: 26px;
+    mask-image: linear-gradient(to right, black 82%, transparent 100%);
+    -webkit-mask-image: linear-gradient(to right, black 82%, transparent 100%);
   }
   .mode-tabs::-webkit-scrollbar { display: none; }
   .mode-tab {
@@ -1591,10 +1599,10 @@ html, body {
     padding: 2px 4px;
   }
   .eval-bar {
-    width: 24px;
+    width: 28px;
   }
   .eval-text {
-    font-size: 8px;
+    font-size: 8.5px;
   }
   .board-toolbar {
     max-width: 100%;
