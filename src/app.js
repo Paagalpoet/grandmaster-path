@@ -63,8 +63,43 @@ const defaultProfile = {
   muted: false,
   voiceEnabled: false,
   voiceRate: 1.0,
-  voiceURI: ''
+  voiceURI: '',
+  visionBest: 0,
+  dailyStreak: 0,
+  dailyLastCompletedDate: '',
+  daily: { date: '', lessonDone: false, puzzles: 0, openingDone: false, matchDone: false, bonusClaimed: false }
 };
+
+function todayKey() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function ensureDailyState() {
+  const today = todayKey();
+  if (!state.profile.daily || state.profile.daily.date !== today) {
+    state.profile.daily = { date: today, lessonDone: false, puzzles: 0, openingDone: false, matchDone: false, bonusClaimed: false };
+    saveProfile();
+  }
+  return state.profile.daily;
+}
+
+function markDailyProgress(kind) {
+  const d = ensureDailyState();
+  if (kind === 'lesson') d.lessonDone = true;
+  if (kind === 'puzzle') d.puzzles = Math.min(5, (d.puzzles || 0) + 1);
+  if (kind === 'opening') d.openingDone = true;
+  if (kind === 'match') d.matchDone = true;
+  if (!d.bonusClaimed && d.lessonDone && d.puzzles >= 5 && d.openingDone && d.matchDone) {
+    d.bonusClaimed = true;
+    state.profile.dailyStreak = (state.profile.dailyStreak || 0) + 1;
+    state.profile.dailyLastCompletedDate = todayKey();
+    grantReward(100, 15);
+    sound.success();
+    showToast(`Daily Workout Complete! +100 XP · Streak ${state.profile.dailyStreak} 🔥`);
+  } else {
+    saveProfile();
+  }
+}
 
 function loadProfile() {
   try {
@@ -194,6 +229,22 @@ const state = {
   // Opening lab state
   openingId: OPENING_LAB[0].id,
   openingStep: 0,
+  openingQuiz: false,
+  openingQuizMistakes: 0,
+
+  // Vision trainer state
+  visionSubMode: 'coord', // coord | color
+  visionTargetSq: 'e4',
+  visionHideCoords: true,
+  visionScore: 0,
+  visionStreak: 0,
+  visionTimeLeft: 0,
+  visionTimerId: null,
+  visionFlashSq: null,
+  visionFlashOk: false,
+
+  // Eval swing graph history (cp from White's perspective after each ply)
+  evalHistory: [0],
 
   // Saved game replay state
   replayGame: null,
@@ -269,7 +320,10 @@ const els = {
   askCoachInput: $('askCoachInput'),
   micBtn: $('micBtn'),
   handsFreeBtn: $('handsFreeBtn'),
-  dictStatsLabel: $('dictStatsLabel')
+  dictStatsLabel: $('dictStatsLabel'),
+  evalGraphBox: $('evalGraphBox'),
+  evalGraphSvg: $('evalGraphSvg'),
+  evalGraphLabel: $('evalGraphLabel')
 };
 
 function init() {
@@ -693,7 +747,15 @@ function switchMode(mode) {
     btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
   });
 
-  if (mode === 'campaign') {
+  if (state.visionTimerId && mode !== 'vision') {
+    clearInterval(state.visionTimerId);
+    state.visionTimerId = null;
+    state.visionTimeLeft = 0;
+  }
+
+  if (mode === 'daily') {
+    renderDailyMode();
+  } else if (mode === 'campaign') {
     loadLesson(state.lessonIdx);
   } else if (mode === 'spar') {
     startSparGame();
@@ -701,6 +763,8 @@ function switchMode(mode) {
     loadPuzzle(state.puzzleIdx);
   } else if (mode === 'openings') {
     loadOpening(state.openingId);
+  } else if (mode === 'vision') {
+    startVisionMode();
   }
 }
 
@@ -756,8 +820,12 @@ function loadLesson(idx) {
       kicker: `Tier ${lesson.tier} · ${lesson.principle}`,
       headline: lesson.title,
       text: lesson.brief,
-      bullets: [`Goal: Play the move that applies "${lesson.principle}". Need a nudge? Press Hint (H).`]
+      bullets: [`Goal: Play the move that applies "${lesson.principle}". Need a nudge? Press Hint (H).`],
+      speak: false
     });
+    if (voiceCoach.enabled) {
+      voiceCoach.playClipOrSpeak(`./audio/lessons/${lesson.id}.mp3`, `${lesson.title}. ${lesson.brief}`);
+    }
   }
 }
 
@@ -794,6 +862,7 @@ function handleCampaignMove(from, to, promo = 'q') {
   if (!move) return;
   playMoveSound(move);
   state.lastMove = { from: move.from, to: move.to };
+  state.evalHistory.push(state.game.evaluate());
   state.arrows = [];
   clearSelection();
   resetCCTChecks();
@@ -807,6 +876,7 @@ function handleCampaignMove(from, to, promo = 'q') {
       state.profile.completedLessons.push(lesson.id);
       grantReward(lesson.xp, 22);
     }
+    markDailyProgress('lesson');
     sound.success();
     showToast(firstTime ? `Lesson Mastered! +${lesson.xp} XP, +22 Elo` : 'Lesson Mastered!');
 
@@ -910,6 +980,7 @@ function handleDojoMove(from, to, promo = 'q') {
   } else {
     saveProfile();
   }
+  markDailyProgress('puzzle');
   sound.success();
   updateAll();
   renderLeftPanel();
@@ -932,6 +1003,7 @@ function startSparGame() {
   state.lastMove = null;
   state.arrows = [];
   state.aiThinking = false;
+  state.evalHistory = [0];
   clearActiveGame();
   clearSelection();
   resetCCTChecks();
@@ -964,6 +1036,7 @@ function handleSparMove(from, to, promo = 'q') {
 
   playMoveSound(move);
   state.lastMove = { from: move.from, to: move.to };
+  state.evalHistory.push(state.game.evaluate());
   state.arrows = [];
   clearSelection();
   resetCCTChecks();
@@ -1053,6 +1126,7 @@ function triggerAiMove() {
       if (m) {
         playMoveSound(m);
         state.lastMove = { from: m.from, to: m.to };
+        state.evalHistory.push(state.game.evaluate());
         if (voiceCoach.enabled || state.handsFree) {
           voiceCoach.speak(`${persona.name} plays ${m.san}`, { force: true });
         }
@@ -1068,6 +1142,7 @@ function triggerAiMove() {
 
 function handleSparGameOver(status) {
   saveGameToArchive(status);
+  markDailyProgress('match');
   clearActiveGame();
   let headline = 'Draw!';
   let text = `Game ended by ${status.reason}. Review your move sheet to spot turning points!`;
@@ -1099,6 +1174,7 @@ function handleSparGameOver(status) {
 function loadOpening(openingId) {
   state.openingId = openingId;
   state.openingStep = 0;
+  state.openingQuizMistakes = 0;
   const op = OPENING_LAB.find(o => o.id === openingId) || OPENING_LAB[0];
   state.game = new ChessGame(START_FEN);
   state.orientation = op.color;
@@ -1107,6 +1183,20 @@ function loadOpening(openingId) {
   clearSelection();
   renderLeftPanel();
   updateAll();
+
+  if (state.openingQuiz) {
+    setCoach({
+      kicker: `Opening Quiz · ${op.name}`,
+      headline: `Play ${op.color === 'w' ? 'White' : 'Black'}'s moves from memory!`,
+      text: op.plan,
+      bullets: ['No preview arrow in Quiz Mode! Tap Hint if you get stuck.'],
+      speak: false
+    });
+    if (op.color === 'b') {
+      setTimeout(() => autoPlayOpeningOpponent(op), 500);
+    }
+    return;
+  }
 
   const nextUci = op.moves[0]?.uci;
   if (nextUci) {
@@ -1117,8 +1207,237 @@ function loadOpening(openingId) {
     kicker: `Opening Lab · ECO ${op.eco}`,
     headline: op.name,
     text: op.plan,
-    bullets: [`Use ← / → keys or buttons to step through all ${op.moves.length} key moves.`]
+    bullets: [`Use ← / → keys or buttons to step through all ${op.moves.length} key moves.`],
+    speak: false
   });
+  if (voiceCoach.enabled) {
+    voiceCoach.playClipOrSpeak(`./audio/openings/${op.id}.mp3`, `${op.name}. ${op.plan}`);
+  }
+}
+
+function autoPlayOpeningOpponent(op) {
+  if (state.mode !== 'openings' || !state.openingQuiz) return;
+  const stepObj = op.moves[state.openingStep];
+  if (!stepObj || state.game.turn === op.color) return;
+  const m = state.game.moveUci(stepObj.uci);
+  if (m) {
+    playMoveSound(m);
+    state.lastMove = { from: m.from, to: m.to };
+    state.openingStep++;
+    updateAll();
+    renderLeftPanel();
+    if (state.openingStep >= op.moves.length) {
+      finishOpeningQuiz(op);
+    } else {
+      setCoach({
+        kicker: `Opening Quiz · ${op.name}`,
+        headline: `Opponent played ${m.san}`,
+        text: `Your turn (${state.openingStep + 1}/${op.moves.length}) — play the repertoire move!`
+      });
+    }
+  }
+}
+
+function handleOpeningQuizMove(from, to, promo = 'q') {
+  const op = OPENING_LAB.find(o => o.id === state.openingId);
+  if (!op) return;
+  const expected = op.moves[state.openingStep];
+  if (!expected) return;
+  const uciShort = from + to;
+  const uciFull = from + to + (promo || '');
+  if (uciShort !== expected.uci && uciFull !== expected.uci) {
+    const test = state.game.clone();
+    const tryMv = test.makeMove(from, to, promo);
+    if (!tryMv) return;
+    state.openingQuizMistakes++;
+    sound.mistake();
+    state.arrows = [{ from: expected.uci.slice(0, 2), to: expected.uci.slice(2, 4), color: 'gold' }];
+    renderArrows();
+    setCoach({
+      kicker: `Quiz Deviation · ${op.name}`,
+      headline: `Try another move instead of ${tryMv.san}`,
+      text: expected.note,
+      grade: { label: 'Hint', key: 'mistake', symbol: '↺' }
+    });
+    clearSelection();
+    renderBoard();
+    return;
+  }
+  const m = state.game.makeMove(from, to, promo);
+  if (!m) return;
+  playMoveSound(m);
+  state.lastMove = { from: m.from, to: m.to };
+  state.arrows = [];
+  state.openingStep++;
+  clearSelection();
+  updateAll();
+  renderLeftPanel();
+
+  if (state.openingStep >= op.moves.length) {
+    finishOpeningQuiz(op);
+  } else {
+    setCoach({
+      kicker: `Correct! (${state.openingStep}/${op.moves.length})`,
+      headline: `${m.san} — Right on theory!`,
+      text: expected.note,
+      grade: { label: 'Theory', key: 'best', symbol: '✓' }
+    });
+    setTimeout(() => autoPlayOpeningOpponent(op), 560);
+  }
+}
+
+function finishOpeningQuiz(op) {
+  sound.success();
+  markDailyProgress('opening');
+  const xp = state.openingQuizMistakes === 0 ? 75 : 40;
+  grantReward(xp, state.openingQuizMistakes === 0 ? 15 : 8);
+  setCoach({
+    kicker: `Opening Quiz Mastered ★`,
+    headline: `${op.name} Complete!`,
+    text: state.openingQuizMistakes === 0
+      ? `Flawless recall with ZERO mistakes! +${xp} XP earned.`
+      : `Finished with ${state.openingQuizMistakes} mistake(s). Replay once more to lock it into memory!`,
+    grade: { label: 'Mastered', key: 'best', symbol: '★' },
+    button: { label: 'Practice Again', onClick: () => loadOpening(op.id) }
+  });
+}
+
+// ======================================================
+// DAILY 15-MINUTE GUIDED WORKOUT
+// ======================================================
+function renderDailyMode() {
+  ensureDailyState();
+  state.game = new ChessGame(START_FEN);
+  state.orientation = 'w';
+  state.arrows = [];
+  state.lastMove = null;
+  clearSelection();
+  renderLeftPanel();
+  updateAll();
+  const d = state.profile.daily;
+  const doneCount = (d.lessonDone ? 1 : 0) + (d.puzzles >= 5 ? 1 : 0) + (d.openingDone ? 1 : 0) + (d.matchDone ? 1 : 0);
+  setCoach({
+    kicker: `Daily Workout · Streak ${state.profile.dailyStreak || 0} 🔥`,
+    headline: doneCount === 4 ? 'Today\'s Workout Complete!' : `${doneCount} / 4 daily goals complete`,
+    text: 'Consistent 15-minute daily practice beats marathon cramming. Complete all 4 steps on the left to claim +100 bonus XP!',
+    bullets: ['Steps: 1 Campaign Lesson → 5 Dojo Puzzles → 1 Opening Quiz → 1 Coached Match.']
+  });
+}
+
+// ======================================================
+// VISUALIZATION / COORDINATE TRAINER
+// ======================================================
+function pickRandomVisionSquare() {
+  const f = FILES[Math.floor(Math.random() * 8)];
+  const r = RANKS[Math.floor(Math.random() * 8)];
+  state.visionTargetSq = f + r;
+}
+
+function startVisionMode() {
+  state.game = new ChessGame(START_FEN);
+  state.orientation = 'w';
+  state.arrows = [];
+  state.lastMove = null;
+  state.visionScore = 0;
+  state.visionStreak = 0;
+  state.visionFlashSq = null;
+  if (!state.visionTargetSq) pickRandomVisionSquare();
+  clearSelection();
+  renderLeftPanel();
+  updateAll();
+  setCoach({
+    kicker: 'Visualization Trainer',
+    headline: state.visionSubMode === 'coord' ? `Tap square ${state.visionTargetSq.toUpperCase()}!` : `Is ${state.visionTargetSq.toUpperCase()} Light or Dark?`,
+    text: 'Fast coordinate & square-color recognition is a real grandmaster superpower — it unlocks faster calculation and voice-only chess!'
+  });
+}
+
+function startVisionSprint() {
+  if (state.visionTimerId) clearInterval(state.visionTimerId);
+  state.visionScore = 0;
+  state.visionStreak = 0;
+  state.visionTimeLeft = 30;
+  pickRandomVisionSquare();
+  renderLeftPanel();
+  renderBoard();
+  state.visionTimerId = setInterval(() => {
+    state.visionTimeLeft--;
+    if (state.visionTimeLeft <= 0) {
+      clearInterval(state.visionTimerId);
+      state.visionTimerId = null;
+      state.visionTimeLeft = 0;
+      if (state.visionScore > (state.profile.visionBest || 0)) {
+        state.profile.visionBest = state.visionScore;
+        grantReward(45, 5);
+        sound.success();
+        showToast(`New Vision Best: ${state.visionScore}!`);
+      } else {
+        sound.check();
+        showToast(`Time! Score: ${state.visionScore}`);
+      }
+    }
+    renderLeftPanel();
+  }, 1000);
+}
+
+function answerVisionSquare(sqName) {
+  const ok = sqName === state.visionTargetSq;
+  state.visionFlashSq = sqName;
+  state.visionFlashOk = ok;
+  if (ok) {
+    state.visionScore++;
+    state.visionStreak++;
+    sound.move();
+    if (state.visionScore > (state.profile.visionBest || 0) && state.visionTimeLeft === 0) {
+      state.profile.visionBest = state.visionScore;
+      saveProfile();
+    }
+    pickRandomVisionSquare();
+    setCoach({
+      kicker: `Vision Streak ${state.visionStreak} 🔥`,
+      headline: `Nice! Now find ${state.visionTargetSq.toUpperCase()}`,
+      text: `Score: ${state.visionScore} · Best: ${state.profile.visionBest || 0}`,
+      speak: false
+    });
+  } else {
+    state.visionStreak = 0;
+    sound.mistake();
+    setCoach({
+      kicker: 'Missed!',
+      headline: `That was ${sqName.toUpperCase()} — find ${state.visionTargetSq.toUpperCase()}`,
+      text: 'Files go a→h left to right; ranks go 1→8 bottom to top.',
+      speak: false
+    });
+  }
+  renderLeftPanel();
+  renderBoard();
+  setTimeout(() => {
+    state.visionFlashSq = null;
+    if (state.mode === 'vision') renderBoard();
+  }, 320);
+}
+
+function answerVisionColor(choice) {
+  const { r, c } = sqToCoord(state.visionTargetSq);
+  const actual = (r + c) % 2 === 0 ? 'light' : 'dark';
+  const ok = choice === actual;
+  if (ok) {
+    state.visionScore++;
+    state.visionStreak++;
+    sound.move();
+  } else {
+    state.visionStreak = 0;
+    sound.mistake();
+  }
+  const prev = state.visionTargetSq.toUpperCase();
+  pickRandomVisionSquare();
+  setCoach({
+    kicker: ok ? `Correct! Streak ${state.visionStreak} 🔥` : 'Oops!',
+    headline: `${prev} is ${actual.toUpperCase()} — Next: ${state.visionTargetSq.toUpperCase()}?`,
+    text: 'Rule: a1 is dark (sum of file+rank index is odd = dark, even = light).',
+    speak: false
+  });
+  renderLeftPanel();
 }
 
 function stepOpening(delta) {
@@ -1249,6 +1568,14 @@ function handleHint() {
       text: tips[0] || 'Look at the green arrow for the strongest continuation.',
       bullets: tips.slice(1)
     });
+  } else if (state.mode === 'openings' && state.openingQuiz) {
+    const op = OPENING_LAB.find(o => o.id === state.openingId);
+    const exp = op?.moves[state.openingStep];
+    if (exp) {
+      state.arrows = [{ from: exp.uci.slice(0, 2), to: exp.uci.slice(2, 4), color: 'gold' }];
+      renderArrows();
+      setCoach({ kicker: 'Opening Quiz Hint', headline: op.name, text: exp.note });
+    }
   } else if (state.mode === 'openings') {
     stepOpening(1);
   }
@@ -1614,6 +1941,11 @@ function openReplay(savedEntry) {
   state.orientation = savedEntry.playerColor || 'w';
   state.lastMove = null;
   state.arrows = [];
+  state.evalHistory = [0];
+  const evalTemp = new ChessGame(START_FEN);
+  for (const u of savedEntry.ucis) {
+    if (evalTemp.moveUci(u)) state.evalHistory.push(evalTemp.evaluate());
+  }
   clearSelection();
   renderLeftPanel();
   updateAll();
@@ -1722,6 +2054,7 @@ function renderLeftPanel() {
     DOJO_PUZZLES.forEach((puz, idx) => {
       if (state.dojoThemeFilter !== 'All' && puz.theme !== state.dojoThemeFilter) return;
       const done = state.profile.solvedPuzzles.includes(puz.id);
+      if (els.leftBody.querySelectorAll('.lesson-item').length >= 40 && idx !== state.puzzleIdx) return;
       const btn = document.createElement('button');
       btn.className = `lesson-item ${idx === state.puzzleIdx ? 'active' : ''} ${done ? 'done' : ''}`;
       btn.innerHTML = `
@@ -1734,6 +2067,13 @@ function renderLeftPanel() {
       btn.addEventListener('click', () => loadPuzzle(idx));
       els.leftBody.appendChild(btn);
     });
+    const totalMatch = DOJO_PUZZLES.filter(p => state.dojoThemeFilter === 'All' || p.theme === state.dojoThemeFilter).length;
+    if (totalMatch > 40) {
+      const note = document.createElement('div');
+      note.className = 'dojo-count-note';
+      note.textContent = `Showing 40 of ${totalMatch} puzzles — tap 🔀 Random Unsolved to explore all!`;
+      els.leftBody.appendChild(note);
+    }
   } else if (state.mode === 'spar') {
     els.leftTitle.textContent = 'Coached Match';
     els.leftBadge.textContent = 'Live AI';
@@ -1816,7 +2156,29 @@ function renderLeftPanel() {
   } else if (state.mode === 'openings') {
     els.leftTitle.textContent = 'Opening Lab';
     const curOp = OPENING_LAB.find(o => o.id === state.openingId) || OPENING_LAB[0];
-    els.leftBadge.textContent = `ECO ${curOp.eco}`;
+    els.leftBadge.textContent = state.openingQuiz ? 'Quiz Me' : `ECO ${curOp.eco}`;
+
+    const qToggleRow = document.createElement('div');
+    qToggleRow.className = 'seg-row';
+    qToggleRow.style.gridTemplateColumns = '1fr 1fr';
+    [[false, '📖 Learn'], [true, '🎯 Quiz Me']].forEach(([val, label]) => {
+      const b = document.createElement('button');
+      b.className = `seg-btn ${state.openingQuiz === val ? 'active' : ''}`;
+      b.textContent = label;
+      b.addEventListener('click', () => {
+        state.openingQuiz = val;
+        loadOpening(state.openingId);
+      });
+      qToggleRow.appendChild(b);
+    });
+    els.leftBody.appendChild(qToggleRow);
+
+    if (state.openingQuiz) {
+      const qBan = document.createElement('div');
+      qBan.className = 'quiz-banner';
+      qBan.textContent = `Quiz Mode: play ${curOp.color === 'w' ? 'White' : 'Black'}'s moves from memory! (${state.openingStep}/${curOp.moves.length})`;
+      els.leftBody.appendChild(qBan);
+    }
 
     OPENING_LAB.forEach(op => {
       const btn = document.createElement('button');
@@ -1849,6 +2211,92 @@ function renderLeftPanel() {
     controls.appendChild(prev);
     controls.appendChild(next);
     els.leftBody.appendChild(controls);
+  } else if (state.mode === 'daily') {
+    const d = ensureDailyState();
+    els.leftTitle.textContent = 'Daily 15-Min Workout';
+    els.leftBadge.textContent = `${state.profile.dailyStreak || 0} 🔥`;
+
+    const items = [
+      { done: d.lessonDone, title: '1. Campaign Lesson', sub: 'Learn or review 1 strategic concept', go: () => {
+        const nextIdx = CAMPAIGN_LESSONS.findIndex(l => !state.profile.completedLessons.includes(l.id));
+        state.lessonIdx = nextIdx >= 0 ? nextIdx : 0;
+        switchMode('campaign');
+      }},
+      { done: d.puzzles >= 5, title: `2. Tactical Dojo (${d.puzzles}/5)`, sub: 'Solve 5 tactics from the 526-puzzle pack', go: () => switchMode('dojo') },
+      { done: d.openingDone, title: '3. Opening Quiz Me', sub: 'Complete 1 opening line from memory', go: () => { state.openingQuiz = true; switchMode('openings'); } },
+      { done: d.matchDone, title: '4. Coached Match', sub: 'Finish 1 full game against the AI', go: () => switchMode('spar') }
+    ];
+    items.forEach(it => {
+      const card = document.createElement('button');
+      card.className = `daily-task-card ${it.done ? 'done' : ''}`;
+      card.innerHTML = `<div><strong>${it.title}</strong><small>${it.sub}</small></div><span class="lesson-status">${it.done ? '✓' : '→'}</span>`;
+      card.addEventListener('click', it.go);
+      els.leftBody.appendChild(card);
+    });
+  } else if (state.mode === 'vision') {
+    els.leftTitle.textContent = 'Vision Trainer';
+    els.leftBadge.textContent = `Best ${state.profile.visionBest || 0}`;
+
+    const modeRow = document.createElement('div');
+    modeRow.className = 'seg-row';
+    modeRow.style.gridTemplateColumns = '1fr 1fr';
+    [['coord', 'Find Square'], ['color', 'Light / Dark']].forEach(([val, label]) => {
+      const b = document.createElement('button');
+      b.className = `seg-btn ${state.visionSubMode === val ? 'active' : ''}`;
+      b.textContent = label;
+      b.addEventListener('click', () => {
+        state.visionSubMode = val;
+        pickRandomVisionSquare();
+        startVisionMode();
+      });
+      modeRow.appendChild(b);
+    });
+    els.leftBody.appendChild(modeRow);
+
+    const box = document.createElement('div');
+    box.className = 'vision-target-box';
+    box.innerHTML = `
+      <div class="coach-kicker">${state.visionSubMode === 'coord' ? 'Tap This Square' : 'What Color Is'}</div>
+      <div class="vision-big-sq">${state.visionTargetSq.toUpperCase()}</div>
+      <div class="vision-stats">
+        <div><strong>${state.visionScore}</strong>Score</div>
+        <div><strong>${state.visionStreak}</strong>Streak</div>
+        <div><strong>${state.visionTimeLeft > 0 ? state.visionTimeLeft + 's' : '∞'}</strong>Timer</div>
+      </div>
+    `;
+    els.leftBody.appendChild(box);
+
+    if (state.visionSubMode === 'color') {
+      const cRow = document.createElement('div');
+      cRow.className = 'seg-row';
+      cRow.style.gridTemplateColumns = '1fr 1fr';
+      [['light', '□ Light'], ['dark', '■ Dark']].forEach(([val, label]) => {
+        const b = document.createElement('button');
+        b.className = 'action-btn primary';
+        b.textContent = label;
+        b.addEventListener('click', () => answerVisionColor(val));
+        cRow.appendChild(b);
+      });
+      els.leftBody.appendChild(cRow);
+    }
+
+    const sprintBtn = document.createElement('button');
+    sprintBtn.className = 'action-btn primary';
+    sprintBtn.style.width = '100%';
+    sprintBtn.textContent = state.visionTimeLeft > 0 ? `Sprint Active (${state.visionTimeLeft}s)…` : '⏱ Start 30s Sprint';
+    sprintBtn.addEventListener('click', startVisionSprint);
+    els.leftBody.appendChild(sprintBtn);
+
+    const hideBtn = document.createElement('button');
+    hideBtn.className = 'action-btn';
+    hideBtn.style.width = '100%';
+    hideBtn.textContent = state.visionHideCoords ? 'Show Coordinates' : 'Hide Coordinates (Hard)';
+    hideBtn.addEventListener('click', () => {
+      state.visionHideCoords = !state.visionHideCoords;
+      renderLeftPanel();
+      renderBoard();
+    });
+    els.leftBody.appendChild(hideBtn);
   } else if (state.mode === 'replay' && state.replayGame) {
     const g = state.replayGame;
     els.leftTitle.textContent = 'Game Replay';
@@ -1894,7 +2342,36 @@ function updateAll() {
   renderPlayerBars();
   renderEvalAndMeters();
   renderMoveList();
+  renderEvalGraph();
   updateToolbarState();
+}
+
+function renderEvalGraph() {
+  if (!els.evalGraphBox || !els.evalGraphSvg) return;
+  const show = (state.mode === 'spar' || state.mode === 'replay') && state.evalHistory.length >= 2;
+  els.evalGraphBox.classList.toggle('hidden', !show);
+  if (!show) return;
+
+  const vals = state.evalHistory.map(v => Math.max(-600, Math.min(600, v)));
+  const w = 280, h = 68;
+  const midY = h / 2;
+  const stepX = vals.length > 1 ? w / (vals.length - 1) : w;
+  const yFor = v => midY - (v / 600) * (midY - 6);
+
+  const pts = vals.map((v, i) => `${(i * stepX).toFixed(1)},${yFor(v).toFixed(1)}`);
+  const areaPts = `0,${midY} ${pts.join(' ')} ${w},${midY}`;
+
+  const curIdx = state.mode === 'replay' ? Math.min(state.replayStep, vals.length - 1) : vals.length - 1;
+  const cx = (curIdx * stepX).toFixed(1);
+  const cy = yFor(vals[curIdx]).toFixed(1);
+
+  els.evalGraphLabel.textContent = `${vals.length - 1} plies`;
+  els.evalGraphSvg.innerHTML = `
+    <line x1="0" y1="${midY}" x2="${w}" y2="${midY}" stroke="rgba(255,255,255,0.22)" stroke-dasharray="3 3" stroke-width="1"/>
+    <polygon points="${areaPts}" fill="rgba(235, 224, 200, 0.28)" />
+    <polyline points="${pts.join(' ')}" fill="none" stroke="#f0c869" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+    <circle cx="${cx}" cy="${cy}" r="3.6" fill="#2fd696" stroke="#0d1118" stroke-width="1.2"/>
+  `;
 }
 
 function updateToolbarState() {
@@ -1928,6 +2405,10 @@ function renderBoard() {
       cell.className = `square ${isLight ? 'light' : 'dark'}`;
       cell.dataset.sq = sqName;
 
+      if (state.mode === 'vision' && state.visionHideCoords) cell.classList.add('hide-coords');
+      if (state.mode === 'vision' && state.visionFlashSq === sqName) {
+        cell.classList.add(state.visionFlashOk ? 'vision-flash-ok' : 'vision-flash-bad');
+      }
       if (state.lastMove && (state.lastMove.from === sqName || state.lastMove.to === sqName)) {
         cell.classList.add('last-move');
       }
@@ -2138,7 +2619,11 @@ function renderMoveList() {
 // INTERACTION: SELECT, MOVE, PROMOTION
 // ======================================================
 function onSquareClick(sqName) {
-  if (state.mode === 'openings') {
+  if (state.mode === 'vision') {
+    if (state.visionSubMode === 'coord') answerVisionSquare(sqName);
+    return;
+  }
+  if (state.mode === 'openings' && !state.openingQuiz) {
     stepOpening(1);
     return;
   }
@@ -2208,6 +2693,7 @@ function openPromoModal(from, to, color) {
 function executePlayerMove(from, to, promo) {
   if (state.mode === 'campaign') handleCampaignMove(from, to, promo || 'q');
   else if (state.mode === 'dojo') handleDojoMove(from, to, promo || 'q');
+  else if (state.mode === 'openings' && state.openingQuiz) handleOpeningQuizMove(from, to, promo || 'q');
   else if (state.mode === 'spar') handleSparMove(from, to, promo || 'q');
 }
 

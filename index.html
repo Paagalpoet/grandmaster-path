@@ -27,6 +27,9 @@
       </div>
 
       <nav class="mode-tabs" role="tablist" aria-label="Game Modes">
+        <button class="mode-tab" data-mode="daily" role="tab" aria-selected="false">
+          <span class="tab-icon">📅</span> Daily
+        </button>
         <button class="mode-tab active" data-mode="campaign" role="tab" aria-selected="true">
           <span class="tab-icon">⚑</span> Campaign
         </button>
@@ -34,10 +37,13 @@
           <span class="tab-icon">⚔</span> Coached Match
         </button>
         <button class="mode-tab" data-mode="dojo" role="tab" aria-selected="false">
-          <span class="tab-icon">⚡</span> Tactical Dojo
+          <span class="tab-icon">⚡</span> Dojo
         </button>
         <button class="mode-tab" data-mode="openings" role="tab" aria-selected="false">
-          <span class="tab-icon">◈</span> Opening Lab
+          <span class="tab-icon">◈</span> Openings
+        </button>
+        <button class="mode-tab" data-mode="vision" role="tab" aria-selected="false">
+          <span class="tab-icon">◎</span> Vision
         </button>
         <button class="mode-tab" data-mode="principles" role="tab" aria-selected="false">
           <span class="tab-icon">✦</span> Principles
@@ -220,6 +226,15 @@
               <label class="cct-item"><input type="checkbox" id="chkCaptures" /> <span>Captures</span></label>
               <label class="cct-item"><input type="checkbox" id="chkThreats" /> <span>Threats</span></label>
             </div>
+          </div>
+
+          <!-- Move-by-Move Advantage Graph -->
+          <div class="eval-graph-box hidden" id="evalGraphBox">
+            <div class="section-label">
+              <span>Eval Swing Graph</span>
+              <span class="tiny-note" id="evalGraphLabel">Live</span>
+            </div>
+            <svg class="eval-graph-svg" id="evalGraphSvg" viewBox="0 0 280 68" preserveAspectRatio="none"></svg>
           </div>
 
           <!-- Move History Log -->

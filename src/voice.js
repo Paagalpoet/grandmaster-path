@@ -129,8 +129,34 @@ class VoiceCoach {
   }
 
   stop() {
+    if (this._currentAudio) {
+      try {
+        this._currentAudio.pause();
+        this._currentAudio.currentTime = 0;
+      } catch {}
+      this._currentAudio = null;
+    }
     if (!this.supported) return;
     try { window.speechSynthesis.cancel(); } catch {}
+  }
+
+  // Play optional studio MP3 clip (e.g. "./audio/lessons/open-1.mp3") if present;
+  // seamlessly falls back to offline Web Speech API narration otherwise.
+  playClipOrSpeak(clipPath, fallbackText, { force = false } = {}) {
+    if (!this.enabled && !force) return false;
+    this.stop();
+    if (typeof Audio !== 'undefined' && clipPath) {
+      try {
+        const audio = new Audio(clipPath);
+        this._currentAudio = audio;
+        audio.play().catch(() => {
+          if (this._currentAudio === audio) this._currentAudio = null;
+          this.speak(fallbackText, { force });
+        });
+        return true;
+      } catch {}
+    }
+    return this.speak(fallbackText, { force });
   }
 
   speak(text, { force = false } = {}) {
