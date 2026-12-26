@@ -64,6 +64,101 @@ const DICTIONARY = [
   // 1. LIVE BOARD ANALYSIS & REAL-TIME PROBLEM CATCHERS
   // =========================================================================
   {
+    id: 'if_ignore_threat',
+    triggers: [
+      'what happens if i ignore', 'if i skip it', 'if i ignore it', 'what if i skip',
+      'what can they do next', 'what can opponent do', 'their next move', 'if i do nothing',
+      'show me their threat', 'show threat', 'what if i miss it', 'what happens next',
+      'what are they going to do', 'show their best move', 'what is their threat'
+    ],
+    handler: 'live_threat_preview'
+  },
+  {
+    id: 'is_queen_dying',
+    triggers: [
+      'is my queen going to die', 'is my queen safe', 'save my queen', 'protect my queen',
+      'is my queen attacked', 'queen in danger', 'attacking my queen', 'queen trapped',
+      'am i losing my queen'
+    ],
+    handler: 'live_queen_check'
+  },
+  {
+    id: 'which_save_first',
+    triggers: [
+      'what should i save first', 'which piece should i save', 'save which piece',
+      'both attacked', 'two pieces attacked', 'which piece is more important',
+      'what to save first', 'save first'
+    ],
+    handler: 'live_save_first'
+  },
+  {
+    id: 'why_cant_move',
+    triggers: [
+      'why cant i move there', 'why cant i move', 'why is this illegal', 'piece wont move',
+      'cant move my piece', 'why wont it move', 'illegal move why', 'cant go there',
+      'why is it stuck', 'not letting me move'
+    ],
+    handler: 'live_why_illegal'
+  },
+  {
+    id: 'first_step_checklist',
+    triggers: [
+      'what should i do first', 'where do i start', 'too many pieces', 'overwhelmed',
+      'im scared', 'i am scared', 'im nervous', 'help me think', 'simple steps',
+      'how to choose a move', 'easy checklist', 'step by step'
+    ],
+    handler: 'live_first_steps'
+  },
+  {
+    id: 'pawn_disappeared',
+    triggers: [
+      'why did my pawn disappear', 'pawn disappeared', 'he cheated', 'she cheated',
+      'is that cheating', 'computer cheated', 'weird move', 'king jumped two',
+      'pawn jumped over', 'captured empty square', 'how did he take that'
+    ],
+    answer: 'Not cheating — it\'s one of chess\'s 3 special rules! 1) En passant: if your pawn jumps 2 squares beside an enemy pawn, they can capture it "in passing" on the very next turn! 2) Castling: king jumps 2 squares and rook hops over to stay safe. 3) Promotion: a pawn reaching the far row turns into a Queen!'
+  },
+  {
+    id: 'why_knight_jump',
+    triggers: [
+      'why can the knight jump', 'can knights jump over', 'why horse jumps',
+      'how does horse jump', 'only piece that jumps', 'jump over pieces'
+    ],
+    answer: 'The knight (horse!) is the ONLY piece in chess allowed to jump right over both friendly and enemy pieces in an L-shape (2 squares one way + 1 square sideways). That\'s why it loves crowded, blocked positions!'
+  },
+  {
+    id: 'two_kings_touch',
+    triggers: [
+      'can kings touch', 'why cant king take', 'king capture king', 'can king move into check',
+      'why cant i take the king'
+    ],
+    answer: 'Kings can NEVER stand next to each other (there must always be at least 1 square between them) and a king can NEVER step onto an attacked square. That\'s why kings help trap each other in endgames!'
+  },
+  {
+    id: 'how_to_checkmate',
+    triggers: [
+      'how do i checkmate', 'how to trap king', 'check vs checkmate',
+      'difference between check and checkmate', 'what is checkmate', 'how to win the game'
+    ],
+    answer: 'CHECK means the enemy king is under attack right now (they can move away, block, or capture the attacker). CHECKMATE means the king is in check AND has zero legal ways to escape — you win! Use 2 pieces together (like Queen + King or Rook + Rook) to box the king against the edge.'
+  },
+  {
+    id: 'make_a_queen',
+    triggers: [
+      'how to get a queen', 'make a queen', 'promote pawn', 'turn pawn into queen',
+      'can i have two queens', 'pawn reaches end', 'get my queen back'
+    ],
+    answer: 'YES — you can even have TWO (or more!) queens! March any pawn all the way to the last rank (rank 8 for White, rank 1 for Black), and it transforms into a Queen (or Rook, Bishop, or Knight). Tip: march your king in front of the pawn in endgames!'
+  },
+  {
+    id: 'fair_trade',
+    triggers: [
+      'is it a fair trade', 'worth the trade', 'bishop or knight', 'should i take',
+      'trade my bishop', 'trade my knight', 'can i trade'
+    ],
+    answer: 'Quick trade rule: Pawn = 1, Knight = 3, Bishop = 3, Rook = 5, Queen = 9! Trading 3 for 3 is fair; trading 3 for 5 wins big! In wide-open boards, keep bishops; in crowded blocked boards, knights are extra sneaky.'
+  },
+  {
     id: 'why_this_context',
     triggers: [
       'why this approach', 'why this', 'why this move', 'why this plan', 'why this idea',
@@ -598,6 +693,76 @@ function scoreMatch(queryNorm, triggerNorm) {
 function runLiveHandler(handlerKey, game, side, rawQuestion = '', extraContext = null) {
   const enemy = opp(side);
   const sideName = side === 'w' ? 'White' : 'Black';
+
+  if (handlerKey === 'live_threat_preview') {
+    const threat = game.getOpponentThreat(side);
+    if (!threat) {
+      return {
+        headline: 'No scary immediate threat',
+        text: 'Even if you passed your turn, your opponent doesn\'t have an immediate checkmate or free capture — focus on waking up your pieces and controlling the center!'
+      };
+    }
+    return {
+      headline: threat.isMate ? `DANGER: ${threat.san} checkmate!` : `Threat: ${threat.san}`,
+      text: threat.desc,
+      bullets: ['Red arrow shows the opponent\'s exact threat right on the board! Block it, move the target away, or capture the attacker.'],
+      arrows: [{ from: threat.from, to: threat.to, color: 'red' }]
+    };
+  }
+
+  if (handlerKey === 'live_queen_check') {
+    let qPos = null;
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 8; c++) {
+        const p = game.board[r][c];
+        if (p && p.color === side && p.type === 'q') qPos = { r, c, sq: coordToSq(r, c) };
+      }
+    }
+    if (!qPos) return { headline: 'Your queen is off the board', text: 'Focus on your rooks, minor pieces, and promoting a pawn to earn a NEW queen!' };
+    const atks = game.getAttackersOf(qPos.r, qPos.c, enemy);
+    if (atks.length === 0) {
+      return { headline: `Your queen on ${qPos.sq} is safe!`, text: 'No enemy piece is attacking her right now. Keep her backed up and out of sneaky knight forks!' };
+    }
+    const a = atks[0];
+    return {
+      headline: `Careful! Queen on ${qPos.sq} is attacked!`,
+      text: `Enemy ${pieceName(a.piece.type)} on ${coordToSq(a.r, a.c)} is pointing straight at your queen — move her to a safe square or capture/block the attacker!`,
+      arrows: [{ from: coordToSq(a.r, a.c), to: qPos.sq, color: 'red' }]
+    };
+  }
+
+  if (handlerKey === 'live_save_first') {
+    const hanging = game.getHangingSquares().filter(h => h.color === side);
+    if (hanging.length === 0) {
+      return { headline: 'All your pieces look safe!', text: 'Nothing is hanging right now — scan Checks, Captures, and Threats before your move!' };
+    }
+    hanging.sort((a, b) => PIECE_VALUES[b.type] - PIECE_VALUES[a.type]);
+    const top = hanging[0];
+    return {
+      headline: `Save your ${pieceName(top.type)} on ${top.sq} first!`,
+      text: `Because it's worth the most (${top.type === 'q' ? '9' : top.type === 'r' ? '5' : top.type === 'p' ? '1' : '3'} points).`,
+      bullets: hanging.length > 1 ? [`Other loose piece(s): ${hanging.slice(1).map(x => `${pieceName(x.type)} on ${x.sq}`).join(', ')}.`] : []
+    };
+  }
+
+  if (handlerKey === 'live_why_illegal') {
+    if (game.inCheck(game.turn)) {
+      return { headline: 'You are in CHECK right now!', text: 'Chess rule: when your king is in check, your ONLY legal moves are ones that stop the check (move the king, block the line, or capture the checking piece).' };
+    }
+    return { headline: 'Probably pinned or blocked!', text: 'If a piece refuses to move, either: 1) moving it would uncover your king to an attack (an absolute PIN!), 2) another piece blocks its path, or 3) it\'s the other side\'s turn.' };
+  }
+
+  if (handlerKey === 'live_first_steps') {
+    const inChk = game.inCheck(game.turn);
+    const mine = game.getHangingSquares().filter(h => h.color === side);
+    if (inChk) return { headline: 'Step 1: Stop the CHECK!', text: 'Before anything else, protect your king by moving it, blocking, or capturing the attacker.' };
+    if (mine.length > 0) return { headline: `Step 1: Save your ${pieceName(mine[0].type)} on ${mine[0].sq}!`, text: 'Always check safety first — don\'t leave your pieces unguarded!' };
+    return {
+      headline: 'Simple 3-Step Turn Checklist',
+      text: '1) Are any of my pieces in danger? 2) Do I have a free capture or check? 3) Wake up a sleeping knight/bishop or move my king to safety!',
+      bullets: ['Tap "If I skip it?" below anytime to see what your opponent wants to do next!']
+    };
+  }
 
   if (handlerKey === 'live_why_this') {
     if (extraContext && extraContext.mode === 'campaign' && extraContext.lesson) {

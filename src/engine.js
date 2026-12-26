@@ -1119,53 +1119,118 @@ export class ChessGame {
     };
   }
 
-  // Explain a played move in human strategic & tactical terms
+  // Compute opponent's strongest threat if sideToMove skipped its turn (null-move preview)
+  getOpponentThreat(side = this.turn) {
+    const enemy = opp(side);
+    if (this.inCheck(side)) {
+      const k = this.findKing(side);
+      if (k) {
+        const atks = this.getAttackersOf(k.r, k.c, enemy);
+        if (atks.length > 0) {
+          const a = atks[0];
+          return {
+            inCheckAlready: true,
+            from: coordToSq(a.r, a.c),
+            to: coordToSq(k.r, k.c),
+            san: `${pieceName(a.piece.type)} on ${coordToSq(a.r, a.c)}`,
+            isMate: false,
+            desc: `You're already in CHECK from Black/enemy ${pieceName(a.piece.type)} on ${coordToSq(a.r, a.c)} — answer the check first!`
+          };
+        }
+      }
+    }
+    const nullG = this.clone();
+    nullG.turn = enemy;
+    nullG.ep = null;
+    if (nullG.inCheck(side)) return null;
+    const ranked = nullG.searchMoves(2, 1, 280);
+    if (!ranked || ranked.length === 0) return null;
+    const best = ranked[0].move;
+    const san = nullG.formatSAN(best);
+    const isMate = san.includes('#');
+    const isCheck = san.includes('+');
+    let targetDesc = '';
+    if (isMate) targetDesc = `delivers CHECKMATE!`;
+    else if (best.captured) targetDesc = `captures your ${pieceName(best.captured)} on ${best.to}!`;
+    else if (isCheck) targetDesc = `gives check!`;
+    else targetDesc = `improves their ${pieceName(best.piece)} toward ${best.to}.`;
+    return {
+      inCheckAlready: false,
+      from: best.from,
+      to: best.to,
+      san,
+      isMate,
+      isCheck,
+      captured: best.captured || null,
+      score: ranked[0].score,
+      desc: `If you skip your turn, ${enemy === 'w' ? 'White' : 'Black'} threatens ${san} — ${targetDesc}`
+    };
+  }
+
+  // Explain a played move in human strategic & tactical terms (board-aware "Because...")
   explainMove(preGame, move, gradeInfo = null) {
     const tips = [];
     const post = this;
     const myColor = move.color;
     const enemy = opp(myColor);
     const center = ['d4', 'e4', 'd5', 'e5'];
+    const { r: tr, c: tc } = sqToCoord(move.to);
 
     if (post.inCheck(enemy)) {
       const nextLegal = post.getLegalMoves(enemy);
       if (nextLegal.length === 0) {
-        tips.push('Checkmate! Your pieces coordinated to trap the enemy king with zero escapes.');
+        tips.push(`Checkmate! Because ${move.to} traps the enemy king with zero escape squares — game over!`);
         return tips;
       }
-      tips.push('Delivers check — forcing the opponent to respond immediately (strong forcing move / CCT).');
+      tips.push(`Because it yells CHECK at the enemy king on ${coordToSq(post.findKing(enemy).r, post.findKing(enemy).c)}, forcing them to react right away!`);
     }
     if (move.castle === 'K' || move.castle === 'Q') {
-      tips.push('Castles to tuck your king behind a pawn shield and activate your rook toward the center.');
+      tips.push(`Because castling tucks your king safely behind its pawns AND launches your rook toward the middle in one single turn.`);
     }
     if (center.includes(move.to)) {
-      tips.push(`Claims influence over ${move.to} — one of the four golden central squares.`);
+      tips.push(`Because ${move.to} is one of the 4 golden center squares — from here your pieces can reach both sides of the board.`);
     }
     if (move.piece === 'n' || move.piece === 'b') {
       const homeRow = myColor === 'w' ? '1' : '8';
       if (move.from[1] === homeRow) {
-        tips.push(`Develops your ${move.piece === 'n' ? 'knight' : 'bishop'} off the back rank — rapid development builds attacking tempo.`);
+        tips.push(`Because it wakes up your ${pieceName(move.piece)} off ${move.from} and puts it into the game.`);
       }
     }
+    // Check specific enemy pieces now attacked from the destination square (concrete board story!)
+    const hitEnemies = post._getAttackedEnemyPieces(tr, tc, myColor);
+    const highValueHits = hitEnemies.filter(t => t.type !== 'p' && t.type !== 'k');
+    const undefHits = hitEnemies.filter(t => post.getAttackersOf(t.r, t.c, enemy).length === 0);
+    if (move.piece !== 'p' && undefHits.length > 0 && !post.inCheck(enemy)) {
+      const u = undefHits[0];
+      tips.push(`Points straight at the undefended enemy ${pieceName(u.type)} on ${coordToSq(u.r, u.c)}!`);
+    } else if (move.piece === 'b' && (move.to === 'c4' || move.to === 'c5')) {
+      const targetWeak = myColor === 'w' ? 'f7' : 'f2';
+      tips.push(`Aims directly at the opponent's weakest starting square ${targetWeak} (guarded only by their king)!`);
+    } else if (highValueHits.length === 1 && !move.captured) {
+      const t = highValueHits[0];
+      if (PIECE_VALUES[t.type] > PIECE_VALUES[move.piece]) {
+        tips.push(`Threatens the enemy ${pieceName(t.type)} on ${coordToSq(t.r, t.c)} — making them spend a turn moving it!`);
+      }
+    }
+
     if (move.captured) {
       const diff = PIECE_VALUES[move.captured] - PIECE_VALUES[move.piece];
       if (diff > 0) {
-        tips.push(`Wins material by trading a lower-value piece for a higher-value ${pieceName(move.captured)}.`);
+        tips.push(`Because trading your ${pieceName(move.piece)} for their higher-value ${pieceName(move.captured)} wins material!`);
       } else {
-        tips.push(`Captures a ${pieceName(move.captured)} — always verify recapture lines afterward.`);
+        tips.push(`Captures their ${pieceName(move.captured)} on ${move.to} — always verify if they can take back!`);
       }
     }
     if (move.promotion) {
-      tips.push(`Promotes a pawn into a ${pieceName(move.promotion)} — converting pawn advantage into decisive force.`);
+      tips.push(`Because turning your pawn into a ${pieceName(move.promotion)} creates overwhelming winning power!`);
     }
     // Check if the moved piece now forks 2+ valuable enemy pieces
-    const { r: tr, c: tc } = sqToCoord(move.to);
-    const targets = post._getAttackedEnemyPieces(tr, tc, myColor).filter(t =>
+    const targets = hitEnemies.filter(t =>
       t.type === 'k' || t.type === 'q' || t.type === 'r' ||
       post.getAttackersOf(t.r, t.c, myColor).length > post.getAttackersOf(t.r, t.c, enemy).length
     );
     if (targets.length >= 2) {
-      tips.push(`Creates a tactical fork attacking ${targets.map(t => pieceName(t.type) + ' on ' + coordToSq(t.r, t.c)).join(' and ')}!`);
+      tips.push(`Creates a tactical fork attacking ${targets.map(t => pieceName(t.type) + ' on ' + coordToSq(t.r, t.c)).join(' and ')} at the same time!`);
     }
 
     // Warn about leaving a piece hanging
@@ -1174,23 +1239,23 @@ export class ChessGame {
     const newlyHanging = postHanging.filter(h => !preHangingSqs.has(h.sq));
     if (newlyHanging.length > 0 && (!gradeInfo || gradeInfo.cpLoss >= 70)) {
       const h = newlyHanging[0];
-      tips.push(`Watch out: your ${pieceName(h.type)} on ${h.sq} is now ${h.severity === 'undefended' ? 'undefended' : 'vulnerable to a favorable capture'}.`);
+      tips.push(`Watch out: your ${pieceName(h.type)} on ${h.sq} is now ${h.severity === 'undefended' ? 'undefended' : 'vulnerable to capture'}!`);
     }
 
     // Opening queen-too-early warning
     if (move.piece === 'q' && preGame.fullmove <= 5 && !move.captured && (!gradeInfo || gradeInfo.cpLoss >= 40)) {
-      tips.push('Moving the queen too early risks letting your opponent develop minor pieces with tempo by attacking her.');
+      tips.push('Moving the queen too early lets your opponent wake up knights and bishops by chasing her around.');
     }
 
     // Same piece moved twice in opening
     if (preGame.fullmove <= 7 && (move.piece === 'n' || move.piece === 'b') &&
         move.from[1] !== (myColor === 'w' ? '1' : '8') && !move.captured &&
         (!gradeInfo || gradeInfo.cpLoss >= 50)) {
-      tips.push('Opening principle: aim to develop each minor piece once before moving the same piece again.');
+      tips.push('Opening rule: try to wake up each knight and bishop once before moving the same piece twice.');
     }
 
     if (tips.length === 0) {
-      tips.push('Solid positional move that maintains balance and prepares future coordination.');
+      tips.push('Solid move that keeps your pieces safe and prepares your next attacking plan.');
     }
     return tips;
   }

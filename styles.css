@@ -856,6 +856,42 @@ html, body {
   margin-top: 4px;
 }
 
+.coach-followups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.fu-chip {
+  border: 1px solid rgba(217, 167, 82, 0.42);
+  background: rgba(217, 167, 82, 0.12);
+  color: #f4d799;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 5px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background 0.14s, transform 0.1s;
+}
+
+.fu-chip:hover {
+  background: rgba(217, 167, 82, 0.24);
+}
+
+.fu-chip.fu-danger {
+  border-color: rgba(239, 99, 99, 0.5);
+  background: rgba(239, 99, 99, 0.14);
+  color: #ffadad;
+}
+
+.fu-chip.fu-danger:hover {
+  background: rgba(239, 99, 99, 0.28);
+}
+
 .tip-bullet {
   font-size: 11.5px;
   color: #d6deeb;

@@ -708,6 +708,9 @@ function bindEvents() {
   document.querySelectorAll('.q-chip').forEach(chip => {
     chip.addEventListener('click', () => handleCoachQuestion(chip.dataset.q || ''));
   });
+  document.querySelectorAll('.fu-chip').forEach(chip => {
+    chip.addEventListener('click', () => handleCoachQuestion(chip.dataset.q || ''));
+  });
   setupMicRecognition();
 
   document.addEventListener('keydown', e => {
