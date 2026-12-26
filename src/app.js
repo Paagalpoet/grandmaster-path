@@ -382,6 +382,15 @@ function registerServiceWorker() {
   });
 }
 
+function getPlayerSide() {
+  if (state.mode === 'spar') return state.playerColor;
+  if (state.mode === 'campaign') return CAMPAIGN_LESSONS[state.lessonIdx]?.playerColor || state.game.turn;
+  if (state.mode === 'dojo') return DOJO_PUZZLES[state.puzzleIdx]?.playerColor || state.game.turn;
+  if (state.mode === 'openings') return OPENING_LAB.find(o => o.id === state.openingId)?.color || state.game.turn;
+  if (state.mode === 'replay') return state.replayGame?.playerColor || state.game.turn;
+  return state.game.turn;
+}
+
 function resumeActiveGame(saved) {
   state.mode = 'spar';
   state.replayGame = null;
@@ -391,9 +400,13 @@ function resumeActiveGame(saved) {
   state.game = new ChessGame(START_FEN);
   state.orientation = state.playerColor;
   state.lastMove = null;
+  state.evalHistory = [0];
   for (const uci of saved.ucis) {
     const m = state.game.moveUci(uci);
-    if (m) state.lastMove = { from: m.from, to: m.to };
+    if (m) {
+      state.lastMove = { from: m.from, to: m.to };
+      state.evalHistory.push(state.game.evaluate());
+    }
   }
   document.querySelectorAll('.mode-tab').forEach(btn => {
     const isActive = btn.dataset.mode === 'spar';
@@ -1653,6 +1666,7 @@ function handleHint() {
       text: puz.hint
     });
   } else if (state.mode === 'spar') {
+    if (state.aiThinking || state.game.turn !== state.playerColor) return;
     if (state.game.getGameStatus().over) return;
     const ranked = state.game.searchMoves(2, 1);
     if (ranked.length === 0) return;
@@ -1691,6 +1705,9 @@ function handleUndo() {
     } else if (state.game.history.length >= 1) {
       state.game.undo();
     }
+    while (state.evalHistory.length > state.game.history.length + 1) {
+      state.evalHistory.pop();
+    }
     const last = state.game.history[state.game.history.length - 1];
     state.lastMove = last ? { from: last.move.from, to: last.move.to } : null;
     state.arrows = [];
@@ -1727,7 +1744,7 @@ function handleCoachQuestion(question, { fromVoice = false } = {}) {
   if (!cleanQ) return;
 
   // 1) Try phonetic voice move parser first when in a playable mode & user's turn
-  const playableMode = state.mode === 'campaign' || state.mode === 'dojo' || state.mode === 'spar';
+  const playableMode = state.mode === 'campaign' || state.mode === 'dojo' || state.mode === 'spar' || (state.mode === 'openings' && state.openingQuiz);
   const myTurn = state.mode !== 'spar' || (!state.aiThinking && state.game.turn === state.playerColor);
   if (playableMode && myTurn && !state.game.getGameStatus().over) {
     const parsed = parseVoiceMove(cleanQ, state.game);
@@ -1771,12 +1788,7 @@ function handleCoachQuestion(question, { fromVoice = false } = {}) {
   }
 
   // 2) Otherwise route to Mega Phrase & Problem-Catch Dictionary + App Voice Commands
-  let side = state.game.turn;
-  if (state.mode === 'spar') side = state.playerColor;
-  else if (state.mode === 'campaign') side = CAMPAIGN_LESSONS[state.lessonIdx]?.playerColor || state.game.turn;
-  else if (state.mode === 'dojo') side = DOJO_PUZZLES[state.puzzleIdx]?.playerColor || state.game.turn;
-  else if (state.mode === 'openings') side = OPENING_LAB.find(o => o.id === state.openingId)?.color || state.game.turn;
-  else if (state.mode === 'replay') side = state.replayGame?.playerColor || state.game.turn;
+  const side = getPlayerSide();
   const extraContext = { mode: state.mode };
   if (state.mode === 'campaign') {
     const lesson = CAMPAIGN_LESSONS[state.lessonIdx];
@@ -2831,7 +2843,7 @@ function renderEvalAndMeters() {
     ? '#'
     : (evalCp >= 0 ? `+${pawns}` : pawns);
 
-  const side = state.mode === 'spar' ? state.playerColor : state.game.turn;
+  const side = getPlayerSide();
   els.meterSideLabel.textContent = side === 'w' ? 'White' : 'Black';
   const scores = state.game.getPrinciplesScore(side);
   [['Center', scores.center], ['Activity', scores.activity], ['Safety', scores.safety], ['Structure', scores.structure]].forEach(([k, v]) => {

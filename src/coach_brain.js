@@ -746,14 +746,17 @@ function runLiveHandler(handlerKey, game, side, rawQuestion = '', extraContext =
   }
 
   if (handlerKey === 'live_why_illegal') {
-    if (game.inCheck(game.turn)) {
+    if (game.inCheck(side)) {
       return { headline: 'You are in CHECK right now!', text: 'Chess rule: when your king is in check, your ONLY legal moves are ones that stop the check (move the king, block the line, or capture the checking piece).' };
+    }
+    if (game.inCheck(enemy)) {
+      return { headline: 'The OPPONENT is in check!', text: `Wait for ${enemy === 'w' ? 'White' : 'Black'} to get out of check first, then it's your turn again.` };
     }
     return { headline: 'Probably pinned or blocked!', text: 'If a piece refuses to move, either: 1) moving it would uncover your king to an attack (an absolute PIN!), 2) another piece blocks its path, or 3) it\'s the other side\'s turn.' };
   }
 
   if (handlerKey === 'live_first_steps') {
-    const inChk = game.inCheck(game.turn);
+    const inChk = game.inCheck(side);
     const mine = game.getHangingSquares().filter(h => h.color === side);
     if (inChk) return { headline: 'Step 1: Stop the CHECK!', text: 'Before anything else, protect your king by moving it, blocking, or capturing the attacker.' };
     if (mine.length > 0) return { headline: `Step 1: Save your ${pieceName(mine[0].type)} on ${mine[0].sq}!`, text: 'Always check safety first — don\'t leave your pieces unguarded!' };
@@ -834,11 +837,13 @@ function runLiveHandler(handlerKey, game, side, rawQuestion = '', extraContext =
     const preview = game.clone();
     const played = preview.makeMove(best.from, best.to, best.promotion || 'q');
     const tips = played ? preview.explainMove(game, played) : [];
+    const turnName = game.turn === 'w' ? 'White' : 'Black';
+    const isOppTurn = game.turn !== side;
     return {
-      headline: `Consider ${san}`,
-      text: tips[0] || `Strongest continuation found for ${game.turn === 'w' ? 'White' : 'Black'}.`,
+      headline: isOppTurn ? `${turnName}'s turn: ${san}` : `Consider ${san}`,
+      text: tips[0] || `Strongest continuation found for ${turnName}.`,
       bullets: tips.slice(1),
-      arrows: [{ from: best.from, to: best.to, color: 'green' }]
+      arrows: [{ from: best.from, to: best.to, color: isOppTurn ? 'red' : 'green' }]
     };
   }
 
@@ -865,8 +870,11 @@ function runLiveHandler(handlerKey, game, side, rawQuestion = '', extraContext =
     const hanging = game.getHangingSquares();
     const mine = hanging.filter(h => h.color === side);
     const theirs = hanging.filter(h => h.color === enemy);
-    if (game.inCheck(game.turn)) {
-      return { headline: 'Check Alert!', text: `${game.turn === 'w' ? 'White' : 'Black'} is in check! Move the king, block the check, or capture the checking piece.` };
+    if (game.inCheck(side)) {
+      return { headline: 'Check Alert! (Your King)', text: `${sideName} is in check! Move your king, block the check, or capture the checking piece.` };
+    }
+    if (game.inCheck(enemy)) {
+      return { headline: `You're checking ${enemy === 'w' ? 'White' : 'Black'}!`, text: `Your opponent is in CHECK right now and must respond first!` };
     }
     if (mine.length === 0 && theirs.length === 0) {
       return { headline: 'No hanging pieces right now', text: `All of ${sideName}'s pieces are defended from free captures. Still scan for forks, pins, and checks before moving!` };
@@ -882,6 +890,7 @@ function runLiveHandler(handlerKey, game, side, rawQuestion = '', extraContext =
   }
 
   if (handlerKey === 'live_cct') {
+    const turnName = game.turn === 'w' ? 'White' : 'Black';
     const legal = game.getLegalMoves(game.turn);
     const checks = [];
     const captures = [];
@@ -895,7 +904,7 @@ function runLiveHandler(handlerKey, game, side, rawQuestion = '', extraContext =
     if (captures.length > 0) bullets.push(`Captures (${captures.length}): ${captures.slice(0, 5).join(', ')}`);
     if (bullets.length === 0) bullets.push('No immediate checks or captures — look for positional threats, outposts, or improving your worst piece.');
     return {
-      headline: `CCT Scan: ${checks.length} checks, ${captures.length} captures`,
+      headline: `CCT Scan (${turnName}): ${checks.length} checks, ${captures.length} captures`,
       text: checks.length > 0 ? `Start by calculating ${checks[0]} — forcing moves come first!` : captures.length > 0 ? `Inspect ${captures[0]} first and verify recaptures.` : 'Quiet position — build threats or improve your least active piece.',
       bullets
     };
@@ -1068,8 +1077,10 @@ function runLiveHandler(handlerKey, game, side, rawQuestion = '', extraContext =
       }
     }
     if (sqs.length === 0) return { headline: `No ${pieceName(type)} left`, text: `Your ${pieceName(type)} is no longer on the board.` };
-    const legal = game.getLegalMoves(side).filter(m => m.piece === type);
-    const dests = [...new Set(legal.map(m => game.formatSAN(m, legal)))].slice(0, 7);
+    const sideGame = game.clone();
+    sideGame.turn = side;
+    const legal = sideGame.getLegalMoves(side).filter(m => m.piece === type);
+    const dests = [...new Set(legal.map(m => sideGame.formatSAN(m, legal)))].slice(0, 7);
     return {
       headline: `Your ${pieceName(type)}: ${sqs.join(', ')}`,
       text: dests.length > 0 ? `Legal moves: ${dests.join(', ')}.` : `Your ${pieceName(type)} currently has no legal moves.`
