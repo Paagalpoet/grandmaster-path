@@ -8,6 +8,7 @@ import { voiceCoach } from './voice.js';
 import { answerCoachQuestion, getDictionaryStats } from './coach_brain.js';
 import { parseVoiceMove } from './voice_parser.js';
 import { stockfish } from './stockfish_bridge.js';
+import { coachMemory } from './coach_memory.js';
 import {
   MASTERY_PRINCIPLES, CAMPAIGN_LESSONS, DOJO_PUZZLES, OPENING_LAB
 } from './curriculum.js';
@@ -641,11 +642,12 @@ function bindEvents() {
 
   function buildBackupPayload() {
     return {
-      version: 1,
+      version: 2,
       exportedAt: new Date().toISOString(),
       profile: state.profile,
       activeGame: loadActiveGame(),
-      savedGames: loadSavedGames()
+      savedGames: loadSavedGames(),
+      coachMemory: coachMemory.exportAll()
     };
   }
 
@@ -662,6 +664,9 @@ function bindEvents() {
     }
     if (data.activeGame) {
       localStorage.setItem(ACTIVE_GAME_KEY, JSON.stringify(data.activeGame));
+    }
+    if (data.coachMemory) {
+      coachMemory.importAll(data.coachMemory);
     }
     renderSavedGamesList();
     renderLeftPanel();
@@ -1010,6 +1015,7 @@ function handleCampaignMove(from, to, promo = 'q') {
     if (!legalTry) return;
 
     sound.mistake();
+    coachMemory.recordLessonMiss(lesson.id);
     state.arrows = step.arrows || [];
     setCoach({
       kicker: `Not quite · ${lesson.principle}`,
@@ -1126,6 +1132,7 @@ function handleDojoMove(from, to, promo = 'q') {
     if (!mv) return;
     if (test.getGameStatus().reason !== 'checkmate') {
       sound.mistake();
+      coachMemory.recordThemeResult(puz.theme, false);
       setCoach({
         kicker: 'Almost There — Finish Mate!',
         headline: `${mv.san} isn't checkmate`,
@@ -1151,6 +1158,8 @@ function handleDojoMove(from, to, promo = 'q') {
   if (!puz.accepts.includes(uciFull) && !puz.accepts.includes(uciShort)) {
     sound.mistake();
     state.profile.streak = 0;
+    if (puz.isBlunder) coachMemory.reviewBlunder(puz.id, false);
+    else coachMemory.recordThemeResult(puz.theme, false);
     saveProfile();
     setCoach({
       kicker: `Tactical Dojo · Missed`,
@@ -1206,11 +1215,21 @@ function handleDojoMove(from, to, promo = 'q') {
 function completeDojoPuzzle(puz, move) {
   state.puzzleSolvedCurrent = true;
   state.profile.streak++;
+  let srNote = '';
   if (puz.isBlunder) {
-    removeBlunderById(puz.id);
-    grantReward(80, 20);
-    showToast('Blunder Mastered & Cleared! +80 XP');
+    const sr = coachMemory.reviewBlunder(puz.id, true);
+    if (sr.mastered) {
+      removeBlunderById(puz.id);
+      grantReward(100, 22);
+      srNote = 'Mastered forever! Cleared from My Blunders.';
+      showToast('Blunder Mastered Forever! +100 XP');
+    } else {
+      grantReward(60, 12);
+      srNote = `Spaced review scheduled in ${sr.nextDays} day${sr.nextDays === 1 ? '' : 's'} (stage ${sr.stage}/3) so it truly sticks!`;
+      showToast(`Nice fix! Re-check in ${sr.nextDays}d`);
+    }
   } else {
+    coachMemory.recordThemeResult(puz.theme, true);
     const firstTime = !state.profile.solvedPuzzles.includes(puz.id);
     if (firstTime) {
       state.profile.solvedPuzzles.push(puz.id);
@@ -1227,6 +1246,7 @@ function completeDojoPuzzle(puz, move) {
     kicker: `Solved! Streak ${state.profile.streak} 🔥`,
     headline: `${move.san} — Lethal tactic!`,
     text: puz.explain,
+    bullets: srNote ? [srNote] : [],
     grade: { label: 'Brilliant', key: 'best', symbol: '!' },
     button: { label: 'Next Puzzle →', onClick: () => loadPuzzle(state.puzzleIdx + 1) }
   });
@@ -1547,6 +1567,7 @@ function handleOpeningQuizMove(from, to, promo = 'q') {
     const tryMv = test.makeMove(from, to, promo);
     if (!tryMv) return;
     state.openingQuizMistakes++;
+    coachMemory.recordThemeResult('Opening', false);
     sound.mistake();
     state.arrows = [{ from: expected.uci.slice(0, 2), to: expected.uci.slice(2, 4), color: 'gold' }];
     renderArrows();
@@ -1989,6 +2010,10 @@ function handleCoachQuestion(question, { fromVoice = false } = {}) {
   }
   const res = answerCoachQuestion(cleanQ, state.game, side, extraContext);
   if (!res) return;
+
+  if (res.matched && res.intentId && !res.command) {
+    coachMemory.recordDoubt(res.intentId, cleanQ);
+  }
 
   if (res.command) {
     runVoiceCommand(res.command);
@@ -2549,6 +2574,50 @@ function renderLeftPanel() {
     const d = ensureDailyState();
     els.leftTitle.textContent = 'Daily 15-Min Workout';
     els.leftBadge.textContent = `${state.profile.dailyStreak || 0} 🔥`;
+
+    // Adaptive Coach Memory Summary Card
+    const dueBlunders = coachMemory.getDueBlunders(loadBlunders());
+    const weakest = coachMemory.getWeakestTheme();
+    const topDoubts = coachMemory.getTopDoubts(2);
+    const memCard = document.createElement('div');
+    memCard.className = 'coach-memory-card';
+    let memBody = `<div class="coach-kicker">🧠 Coach Memory · Adaptive Plan</div>`;
+    if (dueBlunders.length > 0) {
+      memBody += `<p class="mem-line"><strong>${dueBlunders.length}</strong> blunder${dueBlunders.length === 1 ? '' : 's'} due for spaced-repetition review today!</p>`;
+    }
+    if (weakest) {
+      memBody += `<p class="mem-line">Weakest theme: <strong>${weakest.theme}</strong> (${weakest.accuracy}% accuracy across ${weakest.total} tries)</p>`;
+    }
+    if (topDoubts.length > 0) {
+      memBody += `<p class="mem-line">Most-asked doubt: <strong>${topDoubts.map(x => `"${x.label}" (${x.count}×)`).join(', ')}</strong></p>`;
+    }
+    if (!dueBlunders.length && !weakest && !topDoubts.length) {
+      memBody += `<p class="mem-line">Play a match, solve puzzles, or ask doubts — your coach learns your weak spots automatically!</p>`;
+    }
+    memCard.innerHTML = memBody;
+    if (dueBlunders.length > 0) {
+      const bBtn = document.createElement('button');
+      bBtn.className = 'action-btn primary';
+      bBtn.style.width = '100%';
+      bBtn.textContent = `🔥 Review ${dueBlunders.length} Due Blunder${dueBlunders.length === 1 ? '' : 's'}`;
+      bBtn.addEventListener('click', () => {
+        state.dojoThemeFilter = 'My Blunders';
+        switchMode('dojo');
+        loadPuzzle(0, dueBlunders[0]);
+      });
+      memCard.appendChild(bBtn);
+    } else if (weakest && weakest.theme !== 'Opening') {
+      const wBtn = document.createElement('button');
+      wBtn.className = 'action-btn primary';
+      wBtn.style.width = '100%';
+      wBtn.textContent = `🎯 Drill Weakest: ${weakest.theme}`;
+      wBtn.addEventListener('click', () => {
+        state.dojoThemeFilter = weakest.theme;
+        switchMode('dojo');
+      });
+      memCard.appendChild(wBtn);
+    }
+    els.leftBody.appendChild(memCard);
 
     const items = [
       { done: d.lessonDone, title: '1. Campaign Lesson', sub: 'Learn or review 1 strategic concept', go: () => {

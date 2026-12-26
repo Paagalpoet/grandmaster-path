@@ -8,6 +8,7 @@ import { chessToSpeech } from '../src/voice.js';
 import { answerCoachQuestion, getDictionaryStats } from '../src/coach_brain.js';
 import { parseVoiceMove } from '../src/voice_parser.js';
 import { parseUciInfoLine, cpLossToAccuracy, stockfish } from '../src/stockfish_bridge.js';
+import { createMemoryStore } from '../src/coach_memory.js';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -122,6 +123,7 @@ assert.ok(swSource.includes('./src/voice_parser.js'), 'sw.js must cache ./src/vo
 assert.ok(swSource.includes('./src/puzzles_db.js'), 'sw.js must cache ./src/puzzles_db.js');
 assert.ok(swSource.includes('./src/openings_db.js'), 'sw.js must cache ./src/openings_db.js');
 assert.ok(swSource.includes('./src/stockfish_bridge.js'), 'sw.js must cache ./src/stockfish_bridge.js');
+assert.ok(swSource.includes('./src/coach_memory.js'), 'sw.js must cache ./src/coach_memory.js');
 console.log('   OK: PGN export, manifest.json, PNG/SVG icons, and sw.js verified');
 
 console.log('7) Checking Voice Coach chess notation-to-speech...');
@@ -226,5 +228,32 @@ assert.ok(cpLossToAccuracy(300) < 40, '300 cpLoss must give low accuracy');
 const mpv = await stockfish.analyzePosition(new ChessGame(START_FEN), { multiPv: 3, moveTimeMs: 400 });
 assert.equal(mpv.lines.length, 3, 'Fallback Multi-PV must return 3 candidate moves');
 console.log(`   OK: UCI parser, Accuracy %, and Multi-PV fallback (${mpv.lines.map(l => l.san).join(', ')}) pass!`);
+
+console.log('11) Checking Adaptive Coach Memory & Spaced Repetition (SM-2)...');
+const memMap = new Map();
+const mockStorage = { getItem: k => memMap.get(k) || null, setItem: (k, v) => memMap.set(k, v) };
+const mem = createMemoryStore(mockStorage);
+mem.recordThemeResult('Mate in 1', true);
+mem.recordThemeResult('Mate in 1', true);
+mem.recordThemeResult('Fork', true);
+mem.recordThemeResult('Fork', false);
+mem.recordThemeResult('Fork', false);
+assert.equal(mem.getWeakestTheme().theme, 'Fork', 'Weakest theme must be Fork (33%)!');
+assert.equal(mem.getWeakestTheme().accuracy, 33);
+mem.recordDoubt('fork', 'explain knight fork');
+mem.recordDoubt('fork', 'knight fork');
+mem.recordDoubt('why_castle', 'why castle');
+assert.equal(mem.getTopDoubts(1)[0].id, 'fork');
+assert.equal(mem.getTopDoubts(1)[0].count, 2);
+const t0 = 1_000_000_000_000;
+const DAY = 86400 * 1000;
+assert.equal(mem.isBlunderDue('b1', t0), true);
+assert.equal(mem.reviewBlunder('b1', true, t0).nextDays, 1);
+assert.equal(mem.isBlunderDue('b1', t0 + 1000), false);
+assert.equal(mem.isBlunderDue('b1', t0 + DAY + 1), true);
+assert.equal(mem.reviewBlunder('b1', true, t0 + DAY + 1).nextDays, 3);
+assert.equal(mem.reviewBlunder('b1', true, t0 + 4 * DAY + 1).nextDays, 7);
+assert.equal(mem.reviewBlunder('b1', true, t0 + 12 * DAY + 1).mastered, true);
+console.log('   OK: Theme tracking, weakest-theme detection, doubt log, and 1d->3d->7d->mastered SM-2 pass!');
 
 console.log('\nALL CHECKS PASSED!');
