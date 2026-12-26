@@ -2049,7 +2049,7 @@ function renderLeftPanel() {
     els.leftBadge.textContent = `${state.profile.solvedPuzzles.length} / ${DOJO_PUZZLES.length}`;
 
     // Theme filter chips + Random Shuffle button
-    const themes = ['All', 'Mate in 1', 'Fork', 'Pin/Skewer', 'Tactics', 'Endgame'];
+    const themes = ['All', 'Mate in 1', 'Mate in 2', 'Fork', 'Pin/Skewer', 'Discovered', 'Deflection', 'Tactics', 'Endgame'];
     const filterBar = document.createElement('div');
     filterBar.className = 'dojo-filter-bar';
     themes.forEach(th => {
@@ -2418,10 +2418,10 @@ function renderModeInlineHud() {
     hud.classList.remove('hidden');
     const leftG = document.createElement('div');
     leftG.className = 'mih-group';
-    ['All', 'Mate in 1', 'Fork', 'Endgame'].forEach(th => {
+    ['All', 'Mate in 1', 'Mate in 2', 'Fork', 'Discovered', 'Deflection'].forEach(th => {
       const b = document.createElement('button');
       b.className = `mih-btn ${state.dojoThemeFilter === th ? 'active' : ''}`;
-      b.textContent = th === 'Mate in 1' ? 'Mate' : th;
+      b.textContent = th === 'Mate in 1' ? 'M1' : th === 'Mate in 2' ? 'M2' : th === 'Discovered' ? 'Disc' : th === 'Deflection' ? 'Defl' : th;
       b.addEventListener('click', () => {
         state.dojoThemeFilter = th;
         renderLeftPanel();

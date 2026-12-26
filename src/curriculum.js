@@ -513,7 +513,101 @@ export const CAMPAIGN_LESSONS = [
         accepts: ['a1a8', 'a1h8'],
         hint: 'Slide your queen to the 8th rank (Qa8# or Qh8#) — your king on e6 takes away all 7th-rank escapes!',
         arrows: [{ from: 'a1', to: 'a8', color: 'green' }, { from: 'e6', to: 'e7', color: 'gold' }],
-        explain: 'CHECKMATE! You have graduated the core chess mastery campaign! Now test your skill in the Tactical Dojo & Coached Sparring.'
+        explain: 'CHECKMATE! Now master Tier 6 Breakthrough Tactics below to push toward 1800+ Elo!'
+      }
+    ]
+  },
+
+  // TIER 6: BREAKTHROUGH TACTICS (1200 -> 1800+ ELO)
+  {
+    id: 'brk-1',
+    tier: 6,
+    tierName: 'Breakthrough Tactics',
+    title: '16. Discovered Check Unmasked',
+    principle: 'CCT Thinking Process',
+    xp: 125,
+    fen: '3k4/8/8/3q4/3N4/8/8/3R2K1 w - - 0 1',
+    playerColor: 'w',
+    brief: 'A discovered attack happens when moving one piece unmasks a hidden attack behind it. Jump your knight off the d-file to discover CHECK from your rook while attacking Black\'s queen!',
+    highlightSquares: ['d4', 'd8', 'd5', 'c6'],
+    takeaway: 'Because the opponent MUST answer the discovered check, your moving piece gets a free strike on the queen or rook!',
+    steps: [
+      {
+        accepts: ['d4c6', 'd4e6'],
+        hint: 'Leap your knight to c6 or e6 — your rook on d1 immediately yells CHECK while your knight hits the queen!',
+        arrows: [{ from: 'd4', to: 'c6', color: 'green' }, { from: 'd1', to: 'd8', color: 'red' }, { from: 'c6', to: 'd5', color: 'gold' }],
+        explain: 'Deadly discovered check! Black must move the king out of check while losing the queen next move.'
+      }
+    ]
+  },
+  {
+    id: 'brk-2',
+    tier: 6,
+    tierName: 'Breakthrough Tactics',
+    title: '17. The Double Check Fork',
+    principle: 'CCT Thinking Process',
+    xp: 130,
+    fen: '4k3/8/8/1q6/4N3/8/8/4R1K1 w - - 0 1',
+    playerColor: 'w',
+    brief: 'A Double Check / Discovered Check + Fork gives your opponent zero good replies — moving the knight unveils the rook check AND attacks Black\'s queen on b5!',
+    highlightSquares: ['e4', 'd6', 'e8', 'b5'],
+    takeaway: 'Always look for Knight + Rook/Bishop alignments pointing straight at the enemy king!',
+    steps: [
+      {
+        accepts: ['e4d6'],
+        hint: 'Jump your knight to d6 — it checks the king, discovers a rook check, AND forks the queen on b5!',
+        arrows: [{ from: 'e4', to: 'd6', color: 'green' }, { from: 'e1', to: 'e8', color: 'red' }, { from: 'd6', to: 'b5', color: 'gold' }],
+        explain: 'Brutal! Double check forces the king to move — no block or capture saves Black from losing the queen!'
+      }
+    ]
+  },
+  {
+    id: 'brk-3',
+    tier: 6,
+    tierName: 'Breakthrough Tactics',
+    title: '18. Deflect the Back-Rank Guard',
+    principle: 'CCT Thinking Process',
+    xp: 135,
+    fen: '5rk1/5ppp/8/8/8/8/4QPPP/4R1K1 w - - 0 1',
+    playerColor: 'w',
+    brief: 'Black\'s rook on f8 is the ONLY guard protecting the weak back rank. Overload & deflect it with a dramatic queen sacrifice so your rook finishes with checkmate!',
+    highlightSquares: ['e8', 'f8', 'g8'],
+    takeaway: 'When one tired defender stops checkmate, sacrifice or trade it away first!',
+    steps: [
+      {
+        accepts: ['e2e8'],
+        hint: 'Strike e8 with your queen (Qe8!) — your rook on e1 backs her up!',
+        arrows: [{ from: 'e2', to: 'e8', color: 'green' }, { from: 'e1', to: 'e8', color: 'gold' }],
+        explain: 'Brilliant deflection! Black must trade the only guard...',
+        reply: 'f8e8',
+        replyExplain: 'Black takes your queen with ...Rxe8. Now finish the back-rank mate!'
+      },
+      {
+        accepts: ['e1e8'],
+        hint: 'Recapture with Rxe8# for forced checkmate!',
+        arrows: [{ from: 'e1', to: 'e8', color: 'green' }],
+        explain: 'CHECKMATE! Deflecting the overloaded defender won the entire game in 2 crisp moves!'
+      }
+    ]
+  },
+  {
+    id: 'brk-4',
+    tier: 6,
+    tierName: 'Breakthrough Tactics',
+    title: '19. Zwischenzug (In-Between Check)',
+    principle: 'CCT Thinking Process',
+    xp: 135,
+    fen: '3k4/8/8/8/1r1B4/8/8/3Q2K1 w - - 0 1',
+    playerColor: 'w',
+    brief: 'Don\'t play on autopilot! Instead of moving pieces passively, slip in a forcing bishop check that simultaneously attacks the enemy rook on b4!',
+    highlightSquares: ['d4', 'c5', 'b6', 'b4', 'd8'],
+    takeaway: 'Before every automatic move or recapture, ask: "Do I have a stronger check or bigger threat FIRST?"',
+    steps: [
+      {
+        accepts: ['d4c5', 'd4b6'],
+        hint: 'Step your bishop to c5 or b6 — unleashing discovered check from the queen while hitting the b4 rook!',
+        arrows: [{ from: 'd4', to: 'c5', color: 'green' }, { from: 'd1', to: 'd8', color: 'red' }, { from: 'c5', to: 'b4', color: 'gold' }],
+        explain: 'Master-level Zwischenzug + discovered check! You win the rook completely for free!'
       }
     ]
   }
