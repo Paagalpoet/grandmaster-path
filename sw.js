@@ -1,5 +1,5 @@
 // Offline-first Service Worker for Grandmaster Path PWA
-const CACHE_NAME = 'gm-path-v14';
+const CACHE_NAME = 'gm-path-v15';
 
 const CORE_ASSETS = [
   './',

@@ -1685,7 +1685,19 @@ function handleCoachQuestion(question, { fromVoice = false } = {}) {
 
   // 2) Otherwise route to Mega Phrase & Problem-Catch Dictionary + App Voice Commands
   const side = state.mode === 'spar' ? state.playerColor : state.game.turn;
-  const res = answerCoachQuestion(cleanQ, state.game, side);
+  const extraContext = { mode: state.mode };
+  if (state.mode === 'campaign') {
+    const lesson = CAMPAIGN_LESSONS[state.lessonIdx];
+    extraContext.lesson = lesson;
+    extraContext.stepHint = lesson?.steps?.[state.lessonStepIdx]?.hint || '';
+  } else if (state.mode === 'openings') {
+    const op = OPENING_LAB.find(o => o.id === state.openingId);
+    extraContext.opening = op;
+    extraContext.curMoveNote = op?.moves?.[Math.max(0, state.openingStep - 1)]?.note || op?.plan || '';
+  } else if (state.mode === 'dojo') {
+    extraContext.puzzle = DOJO_PUZZLES[state.puzzleIdx];
+  }
+  const res = answerCoachQuestion(cleanQ, state.game, side, extraContext);
   if (!res) return;
 
   if (res.command) {

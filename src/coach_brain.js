@@ -38,6 +38,8 @@ const DICT_TYPO_MAP = {
   pawns: 'pawn', queens: 'queen', kings: 'king',
   checkmated: 'checkmate', mat: 'mate',
   practise: 'practice', stretagy: 'strategy', stratgy: 'strategy',
+  approch: 'approach', aproach: 'approach', reson: 'reason', resoning: 'reasoning',
+  undestand: 'understand', understnd: 'understand', confusd: 'confused',
   tacticks: 'tactics', tactic: 'tactics',
   develp: 'develop', development: 'develop', developed: 'develop',
   centr: 'center', centre: 'center', central: 'center',
@@ -61,6 +63,22 @@ const DICTIONARY = [
   // =========================================================================
   // 1. LIVE BOARD ANALYSIS & REAL-TIME PROBLEM CATCHERS
   // =========================================================================
+  {
+    id: 'why_this_context',
+    triggers: [
+      'why this approach', 'why this', 'why this move', 'why this plan', 'why this idea',
+      'why this lesson', 'why this opening', 'why this square', 'why', 'why that', 'why here',
+      'explain why', 'explain this', 'explain approach', 'explain strategy', 'explain that',
+      'why do this', 'why play this', 'why should i do this', 'why should i', 'why is this good',
+      'why is this important', 'why does this work', 'why not another move', 'why not something else',
+      'what is the point', 'whats the point', 'what is the idea', 'whats the idea',
+      'what is the reason', 'whats the reason', 'what is the purpose', 'purpose of this',
+      'how does this help', 'reasoning', 'reason', 'tell me why', 'i dont understand',
+      'dont understand', 'not clear', 'confused', 'elaborate', 'tell me more', 'say more',
+      'go deeper', 'give more detail', 'why are we doing this', 'what does this achieve'
+    ],
+    handler: 'live_why_this'
+  },
   {
     id: 'best_move',
     triggers: [
@@ -577,9 +595,68 @@ function scoreMatch(queryNorm, triggerNorm) {
 // ============================================================================
 // LIVE POSITION ANALYZERS
 // ============================================================================
-function runLiveHandler(handlerKey, game, side, rawQuestion = '') {
+function runLiveHandler(handlerKey, game, side, rawQuestion = '', extraContext = null) {
   const enemy = opp(side);
   const sideName = side === 'w' ? 'White' : 'Black';
+
+  if (handlerKey === 'live_why_this') {
+    if (extraContext && extraContext.mode === 'campaign' && extraContext.lesson) {
+      const l = extraContext.lesson;
+      return {
+        headline: `Why "${l.principle}" matters`,
+        text: `${l.brief} ${l.takeaway}`,
+        bullets: [extraContext.stepHint ? `Right here: ${extraContext.stepHint}` : `Practice principle: ${l.principle}.`]
+      };
+    }
+    if (extraContext && extraContext.mode === 'openings' && extraContext.opening) {
+      const o = extraContext.opening;
+      const moveNote = extraContext.curMoveNote || o.plan;
+      return {
+        headline: `Why the ${o.name} works`,
+        text: moveNote,
+        bullets: [`Big picture plan: ${o.plan}`]
+      };
+    }
+    if (extraContext && extraContext.mode === 'dojo' && extraContext.puzzle) {
+      const p = extraContext.puzzle;
+      return {
+        headline: `Why this ${p.theme} wins`,
+        text: p.hint || `Look for forcing ${p.theme} ideas first using Checks, Captures, and Threats!`,
+        bullets: [`Pattern theme: ${p.theme} (${p.difficulty} Elo).`]
+      };
+    }
+    if (extraContext && extraContext.mode === 'vision') {
+      return {
+        headline: 'Why train Board Vision?',
+        text: 'Instant square-name and color recall removes mental friction so you calculate deeper, spot diagonals faster, and play effortlessly by voice.'
+      };
+    }
+    if (extraContext && extraContext.mode === 'daily') {
+      return {
+        headline: 'Why a 15-min Daily Workout?',
+        text: 'Short daily sessions combining 1 concept lesson + 5 tactics + 1 opening quiz + 1 real game build stronger long-term chess intuition than rare marathon sessions.'
+      };
+    }
+    // Coached Match / Replay: explain the last move + weakest strategic principle + top candidate
+    const last = game.history[game.history.length - 1];
+    if (last) {
+      const pre = game.clone();
+      pre.undo();
+      const tips = game.explainMove(pre, last.move);
+      const plan = runLiveHandler('live_plan', game, side);
+      return {
+        headline: `Why ${last.san} / this approach`,
+        text: tips[0] || plan.text,
+        bullets: [plan.headline + ' — ' + plan.text, ...tips.slice(1)]
+      };
+    }
+    const plan = runLiveHandler('live_plan', game, side);
+    return {
+      headline: plan.headline,
+      text: plan.text,
+      bullets: ['Opening principles: claim the center, develop knights & bishops, castle early, and keep pieces defended!']
+    };
+  }
 
   if (handlerKey === 'live_best_move') {
     if (game.getGameStatus().over) {
@@ -856,7 +933,7 @@ function runLiveHandler(handlerKey, game, side, rawQuestion = '') {
   return null;
 }
 
-export function answerCoachQuestion(question, game, playerColor = 'w') {
+export function answerCoachQuestion(question, game, playerColor = 'w', extraContext = null) {
   const qNorm = normalize(question);
   if (!qNorm) return null;
 
@@ -873,13 +950,13 @@ export function answerCoachQuestion(question, game, playerColor = 'w') {
   }
 
   if (!bestEntry || bestScore < 29) {
-    const live = runLiveHandler('live_plan', game, playerColor, qNorm);
+    const live = runLiveHandler('live_plan', game, playerColor, qNorm, extraContext);
     return {
       matched: false,
       kicker: 'Coach Answer · Live Board Advice',
       headline: live.headline,
       text: `I didn't catch that exact phrase, so here's your live position advice: ${live.text}`,
-      bullets: ['Try saying a move ("knight f3", "castle short") or asking "best move", "any danger", "run CCT", "read the board", "fork", or "Italian game".']
+      bullets: ['Try saying a move ("knight f3", "castle short") or asking "why this approach", "best move", "any danger", "run CCT", "read the board", or "fork".']
     };
   }
 
@@ -888,7 +965,7 @@ export function answerCoachQuestion(question, game, playerColor = 'w') {
   }
 
   if (bestEntry.handler) {
-    const res = runLiveHandler(bestEntry.handler, game, playerColor, qNorm);
+    const res = runLiveHandler(bestEntry.handler, game, playerColor, qNorm, extraContext);
     return { matched: true, intentId: bestEntry.id, kicker: 'Coach Live Analysis', ...res };
   }
 

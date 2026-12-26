@@ -184,6 +184,16 @@ const mFuzzyCastle = answerCoachQuestion('should i cassel', cg, 'w');
 assert.equal(mFuzzyCastle.intentId, 'king_status');
 const mRead = answerCoachQuestion('read the board', cg, 'w');
 assert.equal(mRead.intentId, 'read_board');
+const mWhy = answerCoachQuestion('why this approch', cg, 'w', {
+  mode: 'campaign',
+  lesson: CAMPAIGN_LESSONS[0],
+  stepHint: CAMPAIGN_LESSONS[0].steps[0].hint
+});
+assert.equal(mWhy.matched, true, '"why this approch" must match!');
+assert.equal(mWhy.intentId, 'why_this_context');
+assert.ok(mWhy.text.includes(CAMPAIGN_LESSONS[0].takeaway));
+const mWhyShort = answerCoachQuestion('whats the point', cg, 'w');
+assert.equal(mWhyShort.intentId, 'why_this_context');
 const mCmdNext = answerCoachQuestion('next puzzle', cg, 'w');
 assert.equal(mCmdNext.command, 'step_next');
 const mAmb = parseVoiceMove('knight d2', new ChessGame('4k3/8/8/8/8/8/8/1N3NK1 w - - 0 1'));
