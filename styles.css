@@ -1484,6 +1484,29 @@ html, body {
   gap: 8px;
 }
 
+.paste-restore-box {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.paste-restore-box input {
+  min-width: 0;
+  height: 36px;
+  background: rgba(12, 16, 23, 0.78);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  padding: 0 10px;
+  font-size: 12px;
+  outline: none;
+}
+
+.paste-restore-box input:focus {
+  border-color: var(--accent);
+}
+
 .file-btn {
   display: inline-flex;
   align-items: center;

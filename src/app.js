@@ -572,15 +572,114 @@ function bindEvents() {
     });
   }
 
-  $('exportBackupBtn').addEventListener('click', () => {
-    const backup = {
+  function buildBackupPayload() {
+    return {
       version: 1,
       exportedAt: new Date().toISOString(),
       profile: state.profile,
       activeGame: loadActiveGame(),
       savedGames: loadSavedGames()
     };
-    downloadTextFile(`gm-path-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(backup, null, 2), 'application/json');
+  }
+
+  function applyBackupData(data) {
+    if (!data || typeof data !== 'object') throw new Error('Invalid backup');
+    if (data.profile) {
+      state.profile = { ...defaultProfile, ...data.profile };
+      saveProfile();
+      updateProfileUI();
+      document.body.dataset.theme = state.profile.theme || 'maple';
+    }
+    if (Array.isArray(data.savedGames)) {
+      localStorage.setItem(SAVED_GAMES_KEY, JSON.stringify(data.savedGames.slice(0, 50)));
+    }
+    if (data.activeGame) {
+      localStorage.setItem(ACTIVE_GAME_KEY, JSON.stringify(data.activeGame));
+    }
+    renderSavedGamesList();
+    renderLeftPanel();
+    showToast('Progress & games restored!');
+  }
+
+  function encodeBackupCode(obj) {
+    const json = JSON.stringify(obj);
+    return 'GMP1:' + btoa(unescape(encodeURIComponent(json)));
+  }
+
+  function decodeBackupCode(raw) {
+    const trimmed = String(raw || '').trim();
+    if (trimmed.startsWith('GMP1:')) {
+      const json = decodeURIComponent(escape(atob(trimmed.slice(5))));
+      return JSON.parse(json);
+    }
+    return JSON.parse(trimmed);
+  }
+
+  const shareBtn = $('shareBackupBtn');
+  if (shareBtn) {
+    shareBtn.addEventListener('click', async () => {
+      const jsonText = JSON.stringify(buildBackupPayload(), null, 2);
+      const filename = `gm-path-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      try {
+        if (navigator.share) {
+          const file = typeof File !== 'undefined'
+            ? new File([jsonText], filename, { type: 'application/json' })
+            : null;
+          if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+            await navigator.share({ title: 'Grandmaster Path Backup', files: [file] });
+            showToast('Backup shared!');
+            return;
+          }
+          await navigator.share({ title: 'Grandmaster Path Backup', text: encodeBackupCode(buildBackupPayload()) });
+          showToast('Backup code shared!');
+          return;
+        }
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+      }
+      downloadTextFile(filename, jsonText, 'application/json');
+      showToast('Backup JSON downloaded (Share unavailable on this browser).');
+    });
+  }
+
+  const copyBtn = $('copyBackupBtn');
+  if (copyBtn) {
+    copyBtn.addEventListener('click', async () => {
+      const code = encodeBackupCode(buildBackupPayload());
+      try {
+        await navigator.clipboard.writeText(code);
+        showToast('Backup code copied! Paste in Notes / WhatsApp to save.');
+      } catch {
+        const inp = $('pasteBackupInput');
+        if (inp) {
+          inp.value = code;
+          inp.select();
+        }
+        showToast('Code placed in box below — copy it to Notes!');
+      }
+    });
+  }
+
+  const pasteRestoreBtn = $('pasteRestoreBtn');
+  if (pasteRestoreBtn) {
+    pasteRestoreBtn.addEventListener('click', () => {
+      const inp = $('pasteBackupInput');
+      const raw = inp?.value.trim();
+      if (!raw) {
+        showToast('Paste a backup code first.');
+        return;
+      }
+      try {
+        applyBackupData(decodeBackupCode(raw));
+        inp.value = '';
+      } catch {
+        showToast('Invalid backup code.');
+      }
+    });
+  }
+
+  $('exportBackupBtn').addEventListener('click', () => {
+    downloadTextFile(`gm-path-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(buildBackupPayload(), null, 2), 'application/json');
     showToast('Backup JSON downloaded!');
   });
 
@@ -590,22 +689,7 @@ function bindEvents() {
     const reader = new FileReader();
     reader.onload = () => {
       try {
-        const data = JSON.parse(String(reader.result));
-        if (data.profile) {
-          state.profile = { ...defaultProfile, ...data.profile };
-          saveProfile();
-          updateProfileUI();
-          document.body.dataset.theme = state.profile.theme || 'maple';
-        }
-        if (Array.isArray(data.savedGames)) {
-          localStorage.setItem(SAVED_GAMES_KEY, JSON.stringify(data.savedGames.slice(0, 50)));
-        }
-        if (data.activeGame) {
-          localStorage.setItem(ACTIVE_GAME_KEY, JSON.stringify(data.activeGame));
-        }
-        renderSavedGamesList();
-        renderLeftPanel();
-        showToast('Progress & games restored!');
+        applyBackupData(JSON.parse(String(reader.result)));
       } catch {
         showToast('Could not read backup file.');
       }

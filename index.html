@@ -305,12 +305,19 @@
         </div>
 
         <div class="backup-actions">
-          <button class="action-btn primary" id="exportBackupBtn">⬇ Export Backup (.json)</button>
+          <button class="action-btn primary" id="shareBackupBtn">📤 Share Backup</button>
+          <button class="action-btn" id="copyBackupBtn">📋 Copy Code</button>
+          <button class="action-btn" id="exportBackupBtn">⬇ File (.json)</button>
           <label class="action-btn file-btn">
-            ⬆ Restore Backup
+            ⬆ Restore File
             <input type="file" id="importBackupInput" accept="application/json,.json" hidden />
           </label>
-          <button class="action-btn" id="saveCurrentPgnBtn">♟ Export Current PGN</button>
+          <button class="action-btn" id="saveCurrentPgnBtn">♟ Current PGN</button>
+        </div>
+
+        <div class="paste-restore-box">
+          <input type="text" id="pasteBackupInput" placeholder="Paste backup code here to restore (no file picker!)…" autocomplete="off" />
+          <button class="action-btn primary" id="pasteRestoreBtn">Restore</button>
         </div>
 
         <div class="install-hint-box" id="installHintBox">
