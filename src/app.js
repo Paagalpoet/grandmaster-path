@@ -15,7 +15,59 @@ import {
 const STORAGE_KEY = 'gm_path_profile_v1';
 const ACTIVE_GAME_KEY = 'gm_path_active_game_v1';
 const SAVED_GAMES_KEY = 'gm_path_saved_games_v1';
+const BLUNDERS_KEY = 'gm_path_blunders_v1';
 let deferredInstallPrompt = null;
+
+// Playable Endgame Conversion Drills (play straight to checkmate vs AI / Stockfish 19!)
+const ENDGAME_DRILLS = [
+  { id: 'ed-kq', name: 'K+Q vs K Mate', fen: '4k3/8/8/8/8/4K3/8/Q7 w - - 0 1', playerColor: 'w', goal: 'Shrink the king\'s box without stalemating and deliver checkmate!' },
+  { id: 'ed-kr', name: 'K+R vs K Mate', fen: '4k3/8/8/8/8/4K3/8/R7 w - - 0 1', playerColor: 'w', goal: 'Use king opposition to drive the enemy king to the edge and mate!' },
+  { id: 'ed-2r', name: 'Two Rooks Ladder', fen: '4k3/8/8/8/8/8/R6R/4K3 w - - 0 1', playerColor: 'w', goal: 'Alternate rolling both rooks up the ranks to deliver Ladder Mate!' },
+  { id: 'ed-opp', name: 'King + Pawn Opposition', fen: '4k3/8/8/4P3/4K3/8/8/8 w - - 0 1', playerColor: 'w', goal: 'Keep your king IN FRONT of the e-pawn, promote to a queen, and mate!' },
+  { id: 'ed-tarrasch', name: 'Rook + Passed Pawn', fen: '3k4/8/8/8/3P4/8/3R4/4K3 w - - 0 1', playerColor: 'w', goal: 'Tarrasch\'s Rule: keep your rook behind the passed pawn and promote!' },
+  { id: 'ed-lucena', name: 'Lucena Bridge Win', fen: '1K1k4/1P6/8/8/8/8/r7/4R3 w - - 0 1', playerColor: 'w', goal: 'Classic Lucena position — push the b7 pawn to victory with rook shelter!' }
+];
+
+function loadBlunders() {
+  try {
+    const raw = localStorage.getItem(BLUNDERS_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveBlunderPuzzle(preFen, playerColor, playedSan, bestSan, bestUci, cpLoss) {
+  try {
+    const list = loadBlunders();
+    const posKey = preFen.split(' ').slice(0, 2).join(' ');
+    if (list.some(b => b.fen.split(' ').slice(0, 2).join(' ') === posKey)) return;
+    list.unshift({
+      id: `bl_${Date.now()}`,
+      title: `Fix: ${playedSan} → ${bestSan}`,
+      theme: 'My Blunders',
+      difficulty: 1200,
+      fen: preFen,
+      playerColor,
+      accepts: [bestUci],
+      hint: `In your match you played ${playedSan} (losing ~${(cpLoss / 100).toFixed(1)} pawns). Find the stronger move!`,
+      explain: `${bestSan} was much stronger than ${playedSan} — nice job fixing your real game mistake!`,
+      isBlunder: true
+    });
+    localStorage.setItem(BLUNDERS_KEY, JSON.stringify(list.slice(0, 40)));
+  } catch {}
+}
+
+function removeBlunderById(id) {
+  try {
+    const list = loadBlunders().filter(b => b.id !== id);
+    localStorage.setItem(BLUNDERS_KEY, JSON.stringify(list));
+  } catch {}
+}
+
+function getAllDojoPuzzles() {
+  return [...loadBlunders(), ...DOJO_PUZZLES];
+}
 
 const AI_PERSONAS = [
   { id: 'novice', name: 'Apprentice Bot', elo: 850, depth: 2, randomness: 165, timeMs: 250, desc: 'Makes human-like inaccuracies; great for practicing basics.' },
@@ -219,6 +271,8 @@ const state = {
   puzzleIdx: 0,
   puzzleSolvedCurrent: false,
   dojoThemeFilter: 'All',
+  dojoAwaitFinish: false,
+  activePuzzleObj: null,
 
   // Sparring state
   personaId: 'club',
@@ -385,7 +439,7 @@ function registerServiceWorker() {
 function getPlayerSide() {
   if (state.mode === 'spar') return state.playerColor;
   if (state.mode === 'campaign') return CAMPAIGN_LESSONS[state.lessonIdx]?.playerColor || state.game.turn;
-  if (state.mode === 'dojo') return DOJO_PUZZLES[state.puzzleIdx]?.playerColor || state.game.turn;
+  if (state.mode === 'dojo') return state.activePuzzleObj?.playerColor || DOJO_PUZZLES[state.puzzleIdx]?.playerColor || state.game.turn;
   if (state.mode === 'openings') return OPENING_LAB.find(o => o.id === state.openingId)?.color || state.game.turn;
   if (state.mode === 'replay') return state.replayGame?.playerColor || state.game.turn;
   return state.game.turn;
@@ -1031,12 +1085,15 @@ function handleCampaignMove(from, to, promo = 'q') {
 }
 
 // ======================================================
-// DOJO MODE
+// DOJO MODE (554 Verified Puzzles + My Blunders + Interactive Mate in 2!)
 // ======================================================
-function loadPuzzle(idx) {
-  state.puzzleIdx = (idx + DOJO_PUZZLES.length) % DOJO_PUZZLES.length;
-  const puz = DOJO_PUZZLES[state.puzzleIdx];
+function loadPuzzle(idx, customPuzzle = null) {
+  const all = getAllDojoPuzzles();
+  const puz = customPuzzle || all[(idx + all.length) % all.length] || DOJO_PUZZLES[0];
+  state.puzzleIdx = customPuzzle ? Math.max(0, all.findIndex(p => p.id === puz.id)) : ((idx + all.length) % all.length);
+  state.activePuzzleObj = puz;
   state.puzzleSolvedCurrent = false;
+  state.dojoAwaitFinish = false;
   state.game = new ChessGame(puz.fen);
   state.orientation = puz.playerColor;
   state.lastMove = null;
@@ -1049,16 +1106,43 @@ function loadPuzzle(idx) {
   setCoach({
     kicker: `Tactical Dojo · ${puz.theme} (${puz.difficulty} Elo)`,
     headline: puz.title,
-    text: `Apply CCT (Checks → Captures → Threats). Find the decisive winning move for ${puz.playerColor === 'w' ? 'White' : 'Black'}!`,
+    text: puz.isBlunder
+      ? puz.hint
+      : `Apply CCT (Checks → Captures → Threats). Find the decisive winning move for ${puz.playerColor === 'w' ? 'White' : 'Black'}!`,
     bullets: [`Current streak: ${state.profile.streak} 🔥`]
   });
 }
 
 function handleDojoMove(from, to, promo = 'q') {
-  const puz = DOJO_PUZZLES[state.puzzleIdx];
-  if (state.puzzleSolvedCurrent) return;
+  const puz = state.activePuzzleObj || getAllDojoPuzzles()[state.puzzleIdx];
+  if (!puz || state.puzzleSolvedCurrent) return;
   const uciFull = from + to + (promo || '');
   const uciShort = from + to;
+
+  // Step 2 of interactive Mate-in-2: player delivers the finishing checkmate!
+  if (state.dojoAwaitFinish) {
+    const test = state.game.clone();
+    const mv = test.makeMove(from, to, promo);
+    if (!mv) return;
+    if (test.getGameStatus().reason !== 'checkmate') {
+      sound.mistake();
+      setCoach({
+        kicker: 'Almost There — Finish Mate!',
+        headline: `${mv.san} isn't checkmate`,
+        text: 'One move finishes the game! Check every legal CHECK first (CCT).',
+        grade: { label: 'Retry', key: 'mistake', symbol: '↺' }
+      });
+      clearSelection();
+      renderBoard();
+      return;
+    }
+    const played = state.game.makeMove(from, to, promo);
+    playMoveSound(played);
+    state.lastMove = { from: played.from, to: played.to };
+    state.dojoAwaitFinish = false;
+    completeDojoPuzzle(puz, played);
+    return;
+  }
 
   const test = state.game.clone();
   const legalTry = test.makeMove(from, to, promo);
@@ -1082,14 +1166,58 @@ function handleDojoMove(from, to, promo = 'q') {
   const move = state.game.makeMove(from, to, promo);
   playMoveSound(move);
   state.lastMove = { from: move.from, to: move.to };
+
+  // Interactive Mate-in-2 continuation: auto-play the opponent's best defense so user finishes "#"!!
+  if (puz.theme === 'Mate in 2' && state.game.getGameStatus().reason !== 'checkmate') {
+    state.dojoAwaitFinish = true;
+    clearSelection();
+    updateAll();
+    setCoach({
+      kicker: 'Move 1 Correct! · Mate in 1 Left',
+      headline: `${move.san} — Forced mate locked in!`,
+      text: 'Watch the opponent\'s defense, then deliver the final checkmate!',
+      grade: { label: 'Great!', key: 'best', symbol: '!' }
+    });
+    setTimeout(() => {
+      if (state.mode !== 'dojo' || !state.dojoAwaitFinish || state.activePuzzleObj?.id !== puz.id) return;
+      const replies = state.game.getLegalMoves(state.game.turn);
+      if (replies.length > 0) {
+        const pick = state.game.getBestMove(1, 0, 200);
+        const replyMove = pick ? pick.move : replies[0];
+        const rm = state.game.makeMove(replyMove.from, replyMove.to, replyMove.promotion || 'q');
+        if (rm) {
+          playMoveSound(rm);
+          state.lastMove = { from: rm.from, to: rm.to };
+          updateAll();
+          setCoach({
+            kicker: 'Final Move · Deliver Checkmate!',
+            headline: `Opponent played ${rm.san}`,
+            text: 'Now deliver CHECKMATE in 1 move!'
+          });
+        }
+      }
+    }, 520);
+    return;
+  }
+
+  completeDojoPuzzle(puz, move);
+}
+
+function completeDojoPuzzle(puz, move) {
   state.puzzleSolvedCurrent = true;
   state.profile.streak++;
-  const firstTime = !state.profile.solvedPuzzles.includes(puz.id);
-  if (firstTime) {
-    state.profile.solvedPuzzles.push(puz.id);
-    grantReward(65, 18);
+  if (puz.isBlunder) {
+    removeBlunderById(puz.id);
+    grantReward(80, 20);
+    showToast('Blunder Mastered & Cleared! +80 XP');
   } else {
-    saveProfile();
+    const firstTime = !state.profile.solvedPuzzles.includes(puz.id);
+    if (firstTime) {
+      state.profile.solvedPuzzles.push(puz.id);
+      grantReward(puz.theme === 'Mate in 2' ? 85 : 65, 18);
+    } else {
+      saveProfile();
+    }
   }
   markDailyProgress('puzzle');
   sound.success();
@@ -1134,13 +1262,57 @@ function startSparGame() {
   }
 }
 
-function handleSparMove(from, to, promo = 'q') {
+function startEndgameDrill(drill) {
+  state.mode = 'spar';
+  state.replayGame = null;
+  state.playerColor = drill.playerColor || 'w';
+  state.game = new ChessGame(drill.fen);
+  state.orientation = state.playerColor;
+  state.lastMove = null;
+  state.arrows = [];
+  state.aiThinking = false;
+  state.evalHistory = [state.game.evaluate()];
+  clearActiveGame();
+  clearSelection();
+  resetCCTChecks();
+  document.querySelectorAll('.mode-tab').forEach(btn => {
+    const isActive = btn.dataset.mode === 'spar';
+    btn.classList.toggle('active', isActive);
+    btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+  });
+  const ws = document.querySelector('.workspace');
+  if (ws) ws.dataset.mode = 'spar';
+  renderLeftPanel();
+  updateAll();
+  setCoach({
+    kicker: `Endgame Drill · ${drill.name}`,
+    headline: `Convert this win!`,
+    text: drill.goal,
+    bullets: ['Play all the way to CHECKMATE against the AI (or Stockfish 19 if selected)!']
+  });
+}
+
+async function handleSparMove(from, to, promo = 'q') {
   if (state.aiThinking || state.game.turn !== state.playerColor) return;
   const preGame = state.game.clone();
+  const preFen = preGame.toFen();
 
-  // Compute engine best move BEFORE player moves for accurate grading
-  const ranked = preGame.searchMoves(2, 3);
-  const bestEntry = ranked[0] || null;
+  // Compute best move BEFORE player moves (uses Stockfish 19 when enabled, else local fast engine!)
+  let bestEntry = null;
+  let usingSF = false;
+  if (state.engineMode === 'stockfish' && (await stockfish.probe())) {
+    const sfPre = await stockfish.analyzePosition(preGame, { multiPv: 1, depth: 10, moveTimeMs: 320, skillLevel: 20 });
+    if (sfPre.engine === 'stockfish' && sfPre.lines[0]) {
+      const l = sfPre.lines[0];
+      const leg = preGame.getLegalMoves(preGame.turn);
+      const mv = leg.find(m => (m.from + m.to + (m.promotion || '')) === l.uci);
+      if (mv) { bestEntry = { move: mv, score: l.scoreCp }; usingSF = true; }
+    }
+  }
+  if (!bestEntry) {
+    const ranked = preGame.searchMoves(2, 3);
+    bestEntry = ranked[0] || null;
+  }
 
   const move = state.game.makeMove(from, to, promo);
   if (!move) return;
@@ -1159,20 +1331,34 @@ function handleSparMove(from, to, promo = 'q') {
     const colorSign = move.color === 'w' ? 1 : -1;
     const isBest = (bestEntry.move.from === move.from && bestEntry.move.to === move.to &&
                     (bestEntry.move.promotion || null) === (move.promotion || null));
-    const postBest = state.game.searchMoves(1, 1);
-    const playedScore = postBest.length > 0 ? -postBest[0].score : state.game.evaluate() * colorSign;
+    let playedScore = state.game.evaluate() * colorSign;
+    if (!isBest) {
+      if (usingSF) {
+        const sfPost = await stockfish.analyzePosition(state.game, { multiPv: 1, depth: 9, moveTimeMs: 220, skillLevel: 20 });
+        if (sfPost.engine === 'stockfish' && sfPost.lines[0]) playedScore = -sfPost.lines[0].scoreCp;
+      } else {
+        const postBest = state.game.searchMoves(1, 1);
+        if (postBest.length > 0) playedScore = -postBest[0].score;
+      }
+    }
     cpLoss = isBest ? 0 : Math.max(0, bestEntry.score - playedScore);
     grade = gradeMove(cpLoss, isBest);
 
     if (!isBest && cpLoss >= 55 && state.coachStrictness !== 'off') {
       state.arrows = [{ from: bestEntry.move.from, to: bestEntry.move.to, color: 'gold' }];
     }
+    // Auto-save real Mistakes & Blunders straight into "🔥 My Blunders" Dojo Bank!
+    if (!isBest && cpLoss >= 140) {
+      const bestSan = preGame.formatSAN(bestEntry.move);
+      const bestUci = bestEntry.move.from + bestEntry.move.to + (bestEntry.move.promotion || '');
+      saveBlunderPuzzle(preFen, move.color, move.san, bestSan, bestUci, cpLoss);
+    }
   }
 
   const tips = state.game.explainMove(preGame, move, { cpLoss });
   if (grade && cpLoss >= 55 && bestEntry && state.coachStrictness !== 'off') {
     const preSan = preGame.formatSAN(bestEntry.move);
-    tips.unshift(`Stronger option: ${preSan} (gold arrow) saved ~${(cpLoss / 100).toFixed(1)} pawns of advantage.`);
+    tips.unshift(`Stronger option: ${preSan} (gold arrow) saved ~${(cpLoss / 100).toFixed(1)} pawns${cpLoss >= 140 ? ' · Saved to My Blunders!' : ''}.`);
   }
 
   updateAll();
@@ -1190,7 +1376,7 @@ function handleSparMove(from, to, promo = 'q') {
 
   if (shouldShowCoach) {
     setCoach({
-      kicker: `Move ${Math.ceil(preGame.fullmove)} · ${grade ? grade.label : 'Analysis'}`,
+      kicker: `Move ${Math.ceil(preGame.fullmove)} · ${grade ? grade.label : 'Analysis'}${usingSF ? ' · Stockfish' : ''}`,
       headline: `You played ${move.san}`,
       text: tips[0] || '',
       bullets: tips.slice(1),
@@ -2150,16 +2336,19 @@ function renderLeftPanel() {
     els.leftBadge.textContent = `${state.profile.solvedPuzzles.length} / ${DOJO_PUZZLES.length}`;
 
     // Theme filter chips + Random Shuffle button
-    const themes = ['All', 'Mate in 1', 'Mate in 2', 'Fork', 'Pin/Skewer', 'Discovered', 'Deflection', 'Tactics', 'Endgame'];
+    const blunderCount = loadBlunders().length;
+    const allPuzzles = getAllDojoPuzzles();
+    const themes = ['All', ...(blunderCount > 0 ? ['My Blunders'] : []), 'Mate in 1', 'Mate in 2', 'Fork', 'Pin/Skewer', 'Discovered', 'Deflection', 'Tactics', 'Endgame'];
     const filterBar = document.createElement('div');
     filterBar.className = 'dojo-filter-bar';
     themes.forEach(th => {
       const fb = document.createElement('button');
       fb.className = `q-chip ${state.dojoThemeFilter === th ? 'active-filter' : ''}`;
-      fb.textContent = th;
+      fb.textContent = th === 'My Blunders' ? `🔥 My Blunders (${blunderCount})` : th;
       fb.addEventListener('click', () => {
         state.dojoThemeFilter = th;
         renderLeftPanel();
+        renderModeInlineHud();
       });
       filterBar.appendChild(fb);
     });
@@ -2169,35 +2358,35 @@ function renderLeftPanel() {
     shuf.style.marginTop = '4px';
     shuf.textContent = '🔀 Random Unsolved Puzzle';
     shuf.addEventListener('click', () => {
-      const pool = DOJO_PUZZLES.map((p, i) => ({ p, i }))
+      const pool = allPuzzles.map((p, i) => ({ p, i }))
         .filter(({ p }) => state.dojoThemeFilter === 'All' || p.theme === state.dojoThemeFilter);
-      const unsolved = pool.filter(({ p }) => !state.profile.solvedPuzzles.includes(p.id));
+      const unsolved = pool.filter(({ p }) => p.isBlunder || !state.profile.solvedPuzzles.includes(p.id));
       const pickList = unsolved.length > 0 ? unsolved : pool;
       if (pickList.length > 0) {
         const pick = pickList[Math.floor(Math.random() * pickList.length)];
-        loadPuzzle(pick.i);
+        loadPuzzle(pick.i, pick.p);
       }
     });
     els.leftBody.appendChild(filterBar);
     els.leftBody.appendChild(shuf);
 
-    DOJO_PUZZLES.forEach((puz, idx) => {
+    allPuzzles.forEach((puz, idx) => {
       if (state.dojoThemeFilter !== 'All' && puz.theme !== state.dojoThemeFilter) return;
-      const done = state.profile.solvedPuzzles.includes(puz.id);
+      const done = !puz.isBlunder && state.profile.solvedPuzzles.includes(puz.id);
       if (els.leftBody.querySelectorAll('.lesson-item').length >= 40 && idx !== state.puzzleIdx) return;
       const btn = document.createElement('button');
-      btn.className = `lesson-item ${idx === state.puzzleIdx ? 'active' : ''} ${done ? 'done' : ''}`;
+      btn.className = `lesson-item ${state.activePuzzleObj?.id === puz.id ? 'active' : ''} ${done ? 'done' : ''}`;
       btn.innerHTML = `
         <div class="lesson-meta">
-          <span class="lesson-name">${puz.title}</span>
+          <span class="lesson-name">${puz.isBlunder ? '🔥 ' : ''}${puz.title}</span>
           <span class="lesson-sub">${puz.theme} · ${puz.difficulty} Elo</span>
         </div>
-        <span class="lesson-status">${done ? '✓' : '⚡'}</span>
+        <span class="lesson-status">${done ? '✓' : puz.isBlunder ? '!' : '⚡'}</span>
       `;
-      btn.addEventListener('click', () => loadPuzzle(idx));
+      btn.addEventListener('click', () => loadPuzzle(idx, puz));
       els.leftBody.appendChild(btn);
     });
-    const totalMatch = DOJO_PUZZLES.filter(p => state.dojoThemeFilter === 'All' || p.theme === state.dojoThemeFilter).length;
+    const totalMatch = allPuzzles.filter(p => state.dojoThemeFilter === 'All' || p.theme === state.dojoThemeFilter).length;
     if (totalMatch > 40) {
       const note = document.createElement('div');
       note.className = 'dojo-count-note';
@@ -2282,6 +2471,21 @@ function renderLeftPanel() {
     });
     eGroup.appendChild(eRow);
     els.leftBody.appendChild(eGroup);
+
+    const endGroup = document.createElement('div');
+    endGroup.className = 'config-group';
+    endGroup.innerHTML = `<div class="config-label">Playable Endgame Drills</div>`;
+    const endGrid = document.createElement('div');
+    endGrid.className = 'dojo-filter-bar';
+    ENDGAME_DRILLS.forEach(dr => {
+      const eb = document.createElement('button');
+      eb.className = 'q-chip';
+      eb.textContent = `♔ ${dr.name}`;
+      eb.addEventListener('click', () => startEndgameDrill(dr));
+      endGrid.appendChild(eb);
+    });
+    endGroup.appendChild(endGrid);
+    els.leftBody.appendChild(endGroup);
 
   } else if (state.mode === 'openings') {
     els.leftTitle.textContent = 'Opening Lab';
@@ -2517,12 +2721,15 @@ function renderModeInlineHud() {
     hud.append(leftG, rightG);
   } else if (state.mode === 'dojo') {
     hud.classList.remove('hidden');
+    const all = getAllDojoPuzzles();
+    const bl = loadBlunders().length;
+    const chips = ['All', ...(bl > 0 ? ['My Blunders'] : []), 'Mate in 1', 'Mate in 2', 'Fork', 'Deflection'];
     const leftG = document.createElement('div');
     leftG.className = 'mih-group';
-    ['All', 'Mate in 1', 'Mate in 2', 'Fork', 'Discovered', 'Deflection'].forEach(th => {
+    chips.forEach(th => {
       const b = document.createElement('button');
       b.className = `mih-btn ${state.dojoThemeFilter === th ? 'active' : ''}`;
-      b.textContent = th === 'Mate in 1' ? 'M1' : th === 'Mate in 2' ? 'M2' : th === 'Discovered' ? 'Disc' : th === 'Deflection' ? 'Defl' : th;
+      b.textContent = th === 'My Blunders' ? `🔥(${bl})` : th === 'Mate in 1' ? 'M1' : th === 'Mate in 2' ? 'M2' : th === 'Deflection' ? 'Defl' : th;
       b.addEventListener('click', () => {
         state.dojoThemeFilter = th;
         renderLeftPanel();
@@ -2534,11 +2741,14 @@ function renderModeInlineHud() {
     shuf.className = 'mih-btn primary';
     shuf.textContent = '🔀 Random';
     shuf.addEventListener('click', () => {
-      const pool = DOJO_PUZZLES.map((p, i) => ({ p, i }))
+      const pool = all.map((p, i) => ({ p, i }))
         .filter(({ p }) => state.dojoThemeFilter === 'All' || p.theme === state.dojoThemeFilter);
-      const unsolved = pool.filter(({ p }) => !state.profile.solvedPuzzles.includes(p.id));
+      const unsolved = pool.filter(({ p }) => p.isBlunder || !state.profile.solvedPuzzles.includes(p.id));
       const list = unsolved.length > 0 ? unsolved : pool;
-      if (list.length > 0) loadPuzzle(list[Math.floor(Math.random() * list.length)].i);
+      if (list.length > 0) {
+        const pick = list[Math.floor(Math.random() * list.length)];
+        loadPuzzle(pick.i, pick.p);
+      }
     });
     hud.append(leftG, shuf);
   } else if (state.mode === 'campaign') {
@@ -2624,13 +2834,23 @@ function renderEvalGraph() {
   const cx = (curIdx * stepX).toFixed(1);
   const cy = yFor(vals[curIdx]).toFixed(1);
 
-  els.evalGraphLabel.textContent = `${vals.length - 1} plies`;
+  els.evalGraphLabel.textContent = state.mode === 'replay' ? `${vals.length - 1} plies (tap to jump)` : `${vals.length - 1} plies`;
   els.evalGraphSvg.innerHTML = `
     <line x1="0" y1="${midY}" x2="${w}" y2="${midY}" stroke="rgba(255,255,255,0.22)" stroke-dasharray="3 3" stroke-width="1"/>
     <polygon points="${areaPts}" fill="rgba(235, 224, 200, 0.28)" />
     <polyline points="${pts.join(' ')}" fill="none" stroke="#f0c869" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-    <circle cx="${cx}" cy="${cy}" r="3.6" fill="#2fd696" stroke="#0d1118" stroke-width="1.2"/>
+    <circle cx="${cx}" cy="${cy}" r="4" fill="#2fd696" stroke="#0d1118" stroke-width="1.2"/>
   `;
+  els.evalGraphSvg.style.cursor = state.mode === 'replay' ? 'pointer' : 'default';
+  els.evalGraphSvg.onclick = state.mode === 'replay'
+    ? e => {
+        const rect = els.evalGraphSvg.getBoundingClientRect();
+        const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / (rect.width || 1)));
+        const targetPly = Math.round(ratio * (vals.length - 1));
+        state.replayStep = targetPly;
+        stepReplay(0);
+      }
+    : null;
 }
 
 function updateToolbarState() {
@@ -2862,13 +3082,23 @@ function renderMoveList() {
     els.moveList.appendChild(num);
 
     const w = document.createElement('div');
-    w.className = `move-cell ${i === hist.length - 1 ? 'latest' : ''}`;
+    const wActive = state.mode === 'replay' ? state.replayStep === i + 1 : i === hist.length - 1;
+    w.className = `move-cell ${wActive ? 'latest' : ''}`;
     w.textContent = hist[i].san;
+    if (state.mode === 'replay') {
+      w.style.cursor = 'pointer';
+      w.addEventListener('click', () => { state.replayStep = i + 1; stepReplay(0); });
+    }
     els.moveList.appendChild(w);
 
     const b = document.createElement('div');
-    b.className = `move-cell ${i + 1 === hist.length - 1 ? 'latest' : ''}`;
+    const bActive = state.mode === 'replay' ? state.replayStep === i + 2 : i + 1 === hist.length - 1;
+    b.className = `move-cell ${bActive ? 'latest' : ''}`;
     b.textContent = hist[i + 1] ? hist[i + 1].san : '';
+    if (state.mode === 'replay' && hist[i + 1]) {
+      b.style.cursor = 'pointer';
+      b.addEventListener('click', () => { state.replayStep = i + 2; stepReplay(0); });
+    }
     els.moveList.appendChild(b);
   }
   els.moveList.scrollTop = els.moveList.scrollHeight;
