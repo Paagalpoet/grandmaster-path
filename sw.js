@@ -1,5 +1,5 @@
 // Offline-first Service Worker for Grandmaster Path PWA
-const CACHE_NAME = 'gm-path-v20';
+const CACHE_NAME = 'gm-path-v21';
 
 const CORE_ASSETS = [
   './',
@@ -26,7 +26,16 @@ const CORE_ASSETS = [
 
 self.addEventListener('install', event => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then(cache => cache.addAll(CORE_ASSETS)).then(() => self.skipWaiting())
+    caches.open(CACHE_NAME)
+      .then(cache => Promise.all(
+        CORE_ASSETS.map(url =>
+          fetch(new Request(url, { cache: 'reload' })).then(res => {
+            if (!res.ok) throw new Error(`Failed to cache ${url}: ${res.status}`);
+            return cache.put(url, res);
+          })
+        )
+      ))
+      .then(() => self.skipWaiting())
   );
 });
 
