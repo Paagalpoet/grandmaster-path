@@ -2625,7 +2625,7 @@ function renderLeftPanel() {
         state.lessonIdx = nextIdx >= 0 ? nextIdx : 0;
         switchMode('campaign');
       }},
-      { done: d.puzzles >= 5, title: `2. Tactical Dojo (${d.puzzles}/5)`, sub: 'Solve 5 tactics from the 526-puzzle pack', go: () => switchMode('dojo') },
+      { done: d.puzzles >= 5, title: `2. Tactical Dojo (${d.puzzles}/5)`, sub: `Solve 5 tactics from the ${DOJO_PUZZLES.length}-puzzle pack`, go: () => switchMode('dojo') },
       { done: d.openingDone, title: '3. Opening Quiz Me', sub: 'Complete 1 opening line from memory', go: () => { state.openingQuiz = true; switchMode('openings'); } },
       { done: d.matchDone, title: '4. Coached Match', sub: 'Finish 1 full game against the AI', go: () => switchMode('spar') }
     ];
