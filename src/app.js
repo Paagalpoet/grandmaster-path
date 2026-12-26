@@ -1771,7 +1771,12 @@ function handleCoachQuestion(question, { fromVoice = false } = {}) {
   }
 
   // 2) Otherwise route to Mega Phrase & Problem-Catch Dictionary + App Voice Commands
-  const side = state.mode === 'spar' ? state.playerColor : state.game.turn;
+  let side = state.game.turn;
+  if (state.mode === 'spar') side = state.playerColor;
+  else if (state.mode === 'campaign') side = CAMPAIGN_LESSONS[state.lessonIdx]?.playerColor || state.game.turn;
+  else if (state.mode === 'dojo') side = DOJO_PUZZLES[state.puzzleIdx]?.playerColor || state.game.turn;
+  else if (state.mode === 'openings') side = OPENING_LAB.find(o => o.id === state.openingId)?.color || state.game.turn;
+  else if (state.mode === 'replay') side = state.replayGame?.playerColor || state.game.turn;
   const extraContext = { mode: state.mode };
   if (state.mode === 'campaign') {
     const lesson = CAMPAIGN_LESSONS[state.lessonIdx];

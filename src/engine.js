@@ -1134,7 +1134,7 @@ export class ChessGame {
             to: coordToSq(k.r, k.c),
             san: `${pieceName(a.piece.type)} on ${coordToSq(a.r, a.c)}`,
             isMate: false,
-            desc: `You're already in CHECK from Black/enemy ${pieceName(a.piece.type)} on ${coordToSq(a.r, a.c)} — answer the check first!`
+            desc: `You're already in CHECK from the enemy ${pieceName(a.piece.type)} on ${coordToSq(a.r, a.c)} — answer the check first!`
           };
         }
       }
@@ -1154,6 +1154,7 @@ export class ChessGame {
     else if (best.captured) targetDesc = `captures your ${pieceName(best.captured)} on ${best.to}!`;
     else if (isCheck) targetDesc = `gives check!`;
     else targetDesc = `improves their ${pieceName(best.piece)} toward ${best.to}.`;
+    const who = enemy === 'w' ? 'White' : 'Black';
     return {
       inCheckAlready: false,
       from: best.from,
@@ -1163,7 +1164,7 @@ export class ChessGame {
       isCheck,
       captured: best.captured || null,
       score: ranked[0].score,
-      desc: `If you skip your turn, ${enemy === 'w' ? 'White' : 'Black'} threatens ${san} — ${targetDesc}`
+      desc: `If you skip your turn, ${who} threatens ${san} — ${targetDesc}`
     };
   }
 
