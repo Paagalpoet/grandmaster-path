@@ -8,7 +8,7 @@ import { voiceCoach } from './voice.js';
 import { answerCoachQuestion, getDictionaryStats } from './coach_brain.js';
 import { parseVoiceMove } from './voice_parser.js';
 import { stockfish } from './stockfish_bridge.js';
-import { coachMemory } from './coach_memory.js';
+import { coachMemory, classifyBlunder, getRootCauseMeta } from './coach_memory.js';
 import {
   MASTERY_PRINCIPLES, CAMPAIGN_LESSONS, DOJO_PUZZLES, OPENING_LAB
 } from './curriculum.js';
@@ -307,6 +307,10 @@ const state = {
 
   // Engine mode: 'local' (instant 2050) | 'stockfish' (3600+ WASM if present)
   engineMode: 'local',
+
+  // Pillar 3 & 4: Adaptive Sparring AI + per-match shown doubt nudges
+  adaptiveAi: true,
+  shownNudges: new Set(),
 
   // Last coach message (for repeat-last button)
   lastCoachPayload: null,
@@ -1159,7 +1163,7 @@ function handleDojoMove(from, to, promo = 'q') {
     sound.mistake();
     state.profile.streak = 0;
     if (puz.isBlunder) coachMemory.reviewBlunder(puz.id, false);
-    else coachMemory.recordThemeResult(puz.theme, false);
+    else coachMemory.recordThemeResult(puz.theme, false, puz.difficulty || 1000);
     saveProfile();
     setCoach({
       kicker: `Tactical Dojo · Missed`,
@@ -1229,7 +1233,7 @@ function completeDojoPuzzle(puz, move) {
       showToast(`Nice fix! Re-check in ${sr.nextDays}d`);
     }
   } else {
-    coachMemory.recordThemeResult(puz.theme, true);
+    coachMemory.recordThemeResult(puz.theme, true, puz.difficulty || 1000);
     const firstTime = !state.profile.solvedPuzzles.includes(puz.id);
     if (firstTime) {
       state.profile.solvedPuzzles.push(puz.id);
@@ -1263,6 +1267,7 @@ function startSparGame() {
   state.arrows = [];
   state.aiThinking = false;
   state.evalHistory = [0];
+  state.shownNudges = new Set();
   clearActiveGame();
   clearSelection();
   resetCCTChecks();
@@ -1270,11 +1275,15 @@ function startSparGame() {
   updateAll();
 
   const persona = AI_PERSONAS.find(p => p.id === state.personaId) || AI_PERSONAS[1];
+  const topCause = coachMemory.getTopRootCause();
+  const focusNote = (state.adaptiveAi && topCause)
+    ? `🎯 Adaptive AI is gently testing your #1 habit: ${topCause.label}.`
+    : 'Opening checklist: 1. Center pawns → 2. Knights & Bishops → 3. Castle early!';
   setCoach({
     kicker: `Coached Match · vs ${persona.name} (${persona.elo})`,
     headline: `Playing as ${state.playerColor === 'w' ? 'White' : 'Black'}`,
-    text: 'Every move you play will be graded against our engine and explained through Grandmaster principles. Toggle X-Ray Control or Danger Radar anytime!',
-    bullets: ['Opening checklist: 1. Center pawns → 2. Knights & Bishops → 3. Castle early!']
+    text: 'Every move you play will be graded and explained through Grandmaster principles. Toggle X-Ray Control or Danger Radar anytime!',
+    bullets: [focusNote]
   });
 
   if (state.playerColor === 'b') {
@@ -1367,8 +1376,10 @@ async function handleSparMove(from, to, promo = 'q') {
     if (!isBest && cpLoss >= 55 && state.coachStrictness !== 'off') {
       state.arrows = [{ from: bestEntry.move.from, to: bestEntry.move.to, color: 'gold' }];
     }
-    // Auto-save real Mistakes & Blunders straight into "🔥 My Blunders" Dojo Bank!
+    // Pillar 2: Auto-classify root cause + save to "🔥 My Blunders" Dojo Bank!
     if (!isBest && cpLoss >= 140) {
+      const cause = classifyBlunder(preGame, state.game, move, bestEntry.move, cpLoss);
+      coachMemory.recordBlunderCause(cause);
       const bestSan = preGame.formatSAN(bestEntry.move);
       const bestUci = bestEntry.move.from + bestEntry.move.to + (bestEntry.move.promotion || '');
       saveBlunderPuzzle(preFen, move.color, move.san, bestSan, bestUci, cpLoss);
@@ -1378,7 +1389,8 @@ async function handleSparMove(from, to, promo = 'q') {
   const tips = state.game.explainMove(preGame, move, { cpLoss });
   if (grade && cpLoss >= 55 && bestEntry && state.coachStrictness !== 'off') {
     const preSan = preGame.formatSAN(bestEntry.move);
-    tips.unshift(`Stronger option: ${preSan} (gold arrow) saved ~${(cpLoss / 100).toFixed(1)} pawns${cpLoss >= 140 ? ' · Saved to My Blunders!' : ''}.`);
+    const causeTag = cpLoss >= 140 ? ` · ${getRootCauseMeta(classifyBlunder(preGame, state.game, move, bestEntry.move, cpLoss)).label}` : '';
+    tips.unshift(`Stronger option: ${preSan} (gold arrow) saved ~${(cpLoss / 100).toFixed(1)} pawns${causeTag}.`);
   }
 
   updateAll();
@@ -1435,6 +1447,17 @@ function triggerAiMove() {
         if (mv) pick = { move: mv, score: l.scoreCp };
       }
     }
+    if (state.adaptiveAi && !bookMove && state.game.fullmove <= 10) {
+      // Pillar 4: Gently bias early moves toward testing the player's top weakness
+      const cause = coachMemory.getTopRootCause();
+      if (cause && (cause.key === 'early_queen' || cause.key === 'hanging_piece' || cause.key === 'delayed_castle')) {
+        const sharper = state.game.searchMoves(persona.depth, 3, 450);
+        if (sharper.length >= 2) {
+          const checkMove = sharper.find(s => s.move.captured || s.move.piece === 'n' || s.move.piece === 'b');
+          if (checkMove) pick = checkMove;
+        }
+      }
+    }
     if (!pick) {
       pick = state.game.getBestMove(persona.depth, persona.randomness, persona.timeMs || 850);
     }
@@ -1453,7 +1476,19 @@ function triggerAiMove() {
     updateAll();
     saveActiveGame();
     const afterStatus = state.game.getGameStatus();
-    if (afterStatus.over) handleSparGameOver(afterStatus);
+    if (afterStatus.over) {
+      handleSparGameOver(afterStatus);
+    } else if (state.coachStrictness !== 'off') {
+      // Pillar 3: Check if a past doubt is live right now & whisper a gentle reminder!
+      const nudge = coachMemory.getLiveDoubtNudge(state.game, state.playerColor, state.shownNudges);
+      if (nudge) {
+        setCoach({
+          kicker: '💡 Reminder From Your Past Doubts',
+          headline: 'Good moment to apply what you asked!',
+          text: nudge
+        });
+      }
+    }
   }, 160);
 }
 
@@ -1567,7 +1602,7 @@ function handleOpeningQuizMove(from, to, promo = 'q') {
     const tryMv = test.makeMove(from, to, promo);
     if (!tryMv) return;
     state.openingQuizMistakes++;
-    coachMemory.recordThemeResult('Opening', false);
+    coachMemory.recordThemeResult('Opening', false, 1100);
     sound.mistake();
     state.arrows = [{ from: expected.uci.slice(0, 2), to: expected.uci.slice(2, 4), color: 'gold' }];
     renderArrows();
@@ -1607,6 +1642,7 @@ function handleOpeningQuizMove(from, to, promo = 'q') {
 function finishOpeningQuiz(op) {
   sound.success();
   markDailyProgress('opening');
+  if (state.openingQuizMistakes === 0) coachMemory.recordThemeResult('Opening', true, 1150);
   const xp = state.openingQuizMistakes === 0 ? 75 : 40;
   grantReward(xp, state.openingQuizMistakes === 0 ? 15 : 8);
   setCoach({
@@ -2497,6 +2533,20 @@ function renderLeftPanel() {
     eGroup.appendChild(eRow);
     els.leftBody.appendChild(eGroup);
 
+    const adGroup = document.createElement('div');
+    adGroup.className = 'config-group';
+    adGroup.innerHTML = `<div class="config-label">Adaptive Coaching</div>`;
+    const adBtn = document.createElement('button');
+    adBtn.className = `seg-btn ${state.adaptiveAi ? 'active' : ''}`;
+    adBtn.style.width = '100%';
+    adBtn.textContent = state.adaptiveAi ? '🎯 Target My Weakness: ON' : '🎯 Target My Weakness: OFF';
+    adBtn.addEventListener('click', () => {
+      state.adaptiveAi = !state.adaptiveAi;
+      renderLeftPanel();
+    });
+    adGroup.appendChild(adBtn);
+    els.leftBody.appendChild(adGroup);
+
     const endGroup = document.createElement('div');
     endGroup.className = 'config-group';
     endGroup.innerHTML = `<div class="config-label">Playable Endgame Drills</div>`;
@@ -2575,47 +2625,73 @@ function renderLeftPanel() {
     els.leftTitle.textContent = 'Daily 15-Min Workout';
     els.leftBadge.textContent = `${state.profile.dailyStreak || 0} 🔥`;
 
-    // Adaptive Coach Memory Summary Card
+    // Adaptive Coach Memory Summary Card (Pillars 1, 2, 3!)
     const dueBlunders = coachMemory.getDueBlunders(loadBlunders());
+    const topCause = coachMemory.getTopRootCause();
     const weakest = coachMemory.getWeakestTheme();
     const topDoubts = coachMemory.getTopDoubts(2);
+    const skillList = coachMemory.getSkillElos();
     const memCard = document.createElement('div');
     memCard.className = 'coach-memory-card';
-    let memBody = `<div class="coach-kicker">🧠 Coach Memory · Adaptive Plan</div>`;
+    let memBody = `<div class="coach-kicker">🧠 Adaptive Coach Memory v3</div>`;
     if (dueBlunders.length > 0) {
       memBody += `<p class="mem-line"><strong>${dueBlunders.length}</strong> blunder${dueBlunders.length === 1 ? '' : 's'} due for spaced-repetition review today!</p>`;
     }
+    if (topCause) {
+      memBody += `<p class="mem-line">#1 Match Habit: <strong>${topCause.label}</strong> (${topCause.count}×) — ${topCause.tip}</p>`;
+    }
     if (weakest) {
-      memBody += `<p class="mem-line">Weakest theme: <strong>${weakest.theme}</strong> (${weakest.accuracy}% accuracy across ${weakest.total} tries)</p>`;
+      memBody += `<p class="mem-line">Weakest accuracy: <strong>${weakest.theme}</strong> (${weakest.accuracy}%)</p>`;
     }
     if (topDoubts.length > 0) {
-      memBody += `<p class="mem-line">Most-asked doubt: <strong>${topDoubts.map(x => `"${x.label}" (${x.count}×)`).join(', ')}</strong></p>`;
+      memBody += `<p class="mem-line">Top doubt: <strong>${topDoubts.map(x => `"${x.label}" (${x.count}×)`).join(', ')}</strong></p>`;
     }
-    if (!dueBlunders.length && !weakest && !topDoubts.length) {
-      memBody += `<p class="mem-line">Play a match, solve puzzles, or ask doubts — your coach learns your weak spots automatically!</p>`;
+    if (!dueBlunders.length && !topCause && !weakest && !topDoubts.length) {
+      memBody += `<p class="mem-line">Play a match, solve puzzles, or ask doubts — your coach tracks Skill Elo per motif and builds your personal plan!</p>`;
     }
+    // Skill-by-Skill Mini-Elo bars
+    memBody += `<div class="skill-elo-grid">` + skillList.slice(0, 6).map(sk => {
+      const pct = Math.max(8, Math.min(100, Math.round(((sk.elo - 600) / 1200) * 100)));
+      return `<div class="sk-row"><span>${sk.skill}</span><div class="meter-track"><div class="meter-fill c-activity" style="width:${pct}%"></div></div><strong>${sk.elo}</strong></div>`;
+    }).join('') + `</div>`;
     memCard.innerHTML = memBody;
+
+    const adaptiveBtn = document.createElement('button');
+    adaptiveBtn.className = 'action-btn primary';
+    adaptiveBtn.style.width = '100%';
     if (dueBlunders.length > 0) {
-      const bBtn = document.createElement('button');
-      bBtn.className = 'action-btn primary';
-      bBtn.style.width = '100%';
-      bBtn.textContent = `🔥 Review ${dueBlunders.length} Due Blunder${dueBlunders.length === 1 ? '' : 's'}`;
-      bBtn.addEventListener('click', () => {
+      adaptiveBtn.textContent = `🔥 Review ${dueBlunders.length} Due Blunder${dueBlunders.length === 1 ? '' : 's'}`;
+      adaptiveBtn.addEventListener('click', () => {
         state.dojoThemeFilter = 'My Blunders';
         switchMode('dojo');
         loadPuzzle(0, dueBlunders[0]);
       });
-      memCard.appendChild(bBtn);
-    } else if (weakest && weakest.theme !== 'Opening') {
-      const wBtn = document.createElement('button');
-      wBtn.className = 'action-btn primary';
-      wBtn.style.width = '100%';
-      wBtn.textContent = `🎯 Drill Weakest: ${weakest.theme}`;
-      wBtn.addEventListener('click', () => {
-        state.dojoThemeFilter = weakest.theme;
-        switchMode('dojo');
+    } else {
+      adaptiveBtn.textContent = '🎯 Play Adaptive Sweet-Spot Puzzle';
+      adaptiveBtn.addEventListener('click', () => {
+        const pick = coachMemory.pickAdaptivePuzzle(DOJO_PUZZLES, state.profile.solvedPuzzles);
+        if (pick) {
+          switchMode('dojo');
+          loadPuzzle(0, pick.puzzle);
+          showToast(`Picked for your ${pick.targetSkill} Elo (${pick.targetElo})!`);
+        }
       });
-      memCard.appendChild(wBtn);
+    }
+    memCard.appendChild(adaptiveBtn);
+
+    if (topCause) {
+      const fixLessonIdx = CAMPAIGN_LESSONS.findIndex(l => l.id === topCause.lessonId);
+      if (fixLessonIdx >= 0) {
+        const lBtn = document.createElement('button');
+        lBtn.className = 'action-btn';
+        lBtn.style.width = '100%';
+        lBtn.textContent = `⚑ Fix Habit: ${CAMPAIGN_LESSONS[fixLessonIdx].title}`;
+        lBtn.addEventListener('click', () => {
+          state.lessonIdx = fixLessonIdx;
+          switchMode('campaign');
+        });
+        memCard.appendChild(lBtn);
+      }
     }
     els.leftBody.appendChild(memCard);
 

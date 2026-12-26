@@ -8,7 +8,7 @@ import { chessToSpeech } from '../src/voice.js';
 import { answerCoachQuestion, getDictionaryStats } from '../src/coach_brain.js';
 import { parseVoiceMove } from '../src/voice_parser.js';
 import { parseUciInfoLine, cpLossToAccuracy, stockfish } from '../src/stockfish_bridge.js';
-import { createMemoryStore } from '../src/coach_memory.js';
+import { createMemoryStore, classifyBlunder } from '../src/coach_memory.js';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -255,5 +255,29 @@ assert.equal(mem.reviewBlunder('b1', true, t0 + DAY + 1).nextDays, 3);
 assert.equal(mem.reviewBlunder('b1', true, t0 + 4 * DAY + 1).nextDays, 7);
 assert.equal(mem.reviewBlunder('b1', true, t0 + 12 * DAY + 1).mastered, true);
 console.log('   OK: Theme tracking, weakest-theme detection, doubt log, and 1d->3d->7d->mastered SM-2 pass!');
+
+console.log('12) Checking Adaptive Coach v3.0 (Skill Elo, Blunder Tagger, Doubt Nudges, Sweet-Spot Picker)...');
+mem.recordThemeResult('Fork', true, 1200);
+const forkSkill = mem.getSkillElos().find(s => s.skill === 'Fork');
+assert.ok(forkSkill && forkSkill.elo > 950, 'Fork Skill Elo should update dynamically');
+const adaptivePick = mem.pickAdaptivePuzzle(DOJO_PUZZLES, []);
+assert.ok(adaptivePick && adaptivePick.puzzle && adaptivePick.targetSkill, 'Adaptive picker must return a puzzle');
+// Root-cause blunder tagger: early queen
+const eqPre = new ChessGame(START_FEN);
+eqPre.moveUci('e2e4'); eqPre.moveUci('e7e5');
+const eqPost = eqPre.clone();
+const qm = eqPost.moveUci('d1h5');
+assert.equal(classifyBlunder(eqPre, eqPost, qm, null, 180), 'early_queen', 'Should classify early queen move!');
+// Root-cause: missed mate
+const mmPre = new ChessGame('6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1');
+const mmPost = mmPre.clone();
+const badM = mmPost.moveUci('g1f1');
+assert.equal(classifyBlunder(mmPre, mmPost, badM, { from: 'a1', to: 'a8' }, 9999), 'missed_mate');
+// Doubt -> next-game live reminder
+mem.recordDoubt('why_castle', 'why castle');
+const castleGame = new ChessGame('r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4');
+const nudge = mem.getLiveDoubtNudge(castleGame, 'w', new Set());
+assert.ok(nudge && nudge.toLowerCase().includes('castl'), 'Should nudge about castling doubt when castling is legal!');
+console.log('   OK: Skill-Elo, Adaptive Picker, Blunder Tagger, & Doubt->Match Nudges pass!');
 
 console.log('\nALL CHECKS PASSED!');

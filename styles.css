@@ -1090,6 +1090,31 @@ html, body {
   color: #dce5f4;
 }
 
+.skill-elo-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.sk-row {
+  display: grid;
+  grid-template-columns: 78px 1fr 32px;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.sk-row strong {
+  text-align: right;
+  color: #eef1f6;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Vision Trainer Target Box */
 .vision-target-box {
   background: linear-gradient(135deg, rgba(217, 167, 82, 0.2), rgba(30, 36, 49, 0.96));
